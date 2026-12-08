@@ -1,0 +1,112 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.1.1)
+        required: true
+        default: v0.1.1
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & Package (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            os: macos-latest
+          - platform: linux-x86_64
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux desktop & build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev \
+            pkg-config
+
+      - name: Install macOS icon packaging dependency
+        if: runner.os == 'macOS'
+        run: python3 -c "import PIL" 2>/dev/null || python3 -m pip install --break-system-packages --user pillow || python3 -m pip install --user pillow
+
+      - name: Run Desk tests
+        run: NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost cargo test --manifest-path desk/Cargo.toml
+
+      - name: Determine release version
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and package AgentTame Desk installers
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          ./scripts/package_desk_installers.sh "${VERSION}" --out-dir "dist/release/v${VERSION}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desk-release-${{ matrix.platform }}
+          path: dist/release/v${{ steps.meta.outputs.version }}/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Prepare combined checksums & release assets
+        id: prep
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          mkdir -p out
+          find artifacts -type f \( -name "*.dmg" -o -name "*.pkg" -o -name "*.deb" -o -name "*.tar.gz" -o -name "SHA256SUMS-*.txt" \) -exec cp {} out/ \;
+          (cd out && cat SHA256SUMS-*.txt > SHA256SUMS.txt && rm -f SHA256SUMS-*.txt)
+          ls -lh out/
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.prep.outputs.tag }}"
+          VERSION="${TAG#v}"
+          {
+            echo "## AgentTame Desk ${TAG} (macOS & Linux)"
+            echo ""
+            echo "Licensed under **Apache-2.0**."
+            echo ""
+            echo "### Highlights"
+            echo "- Workstation enforcement daemon (\`tamed\`), hook shim (\`tame\`), local policy engine (\`tamehub\`), and desktop UI (\`agenttame-desk\`)."
+            echo "- First-run initial setup dialog for choosing Enforcement mode (default: Observe only), Default level (default: Audit), and optional mini-Jev prompt checking (default: Off)."
+            echo ""
+            echo "### Easy Install Packages"
+            echo "- **macOS:** \`AgentTame-Desk-${VERSION}-macos-arm64.pkg\` (GUI installer + CLI in \`/usr/local/bin\`), \`AgentTame-Desk-${VERSION}-macos-arm64.dmg\` (drag-and-drop), \`agenttame-desk-${VERSION}-macos-arm64.tar.gz\` (portable archive + \`install.sh\`)"
+            echo "- **Linux:** \`agenttame-desk_${VERSION}_amd64.deb\` (Debian/Ubuntu), \`agenttame-desk-${VERSION}-linux-x86_64.tar.gz\` (universal archive + \`install.sh\`)"
+            echo '- `SHA256SUMS.txt`'
+          } > release_notes.md
+          if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" out/* --clobber -R "${GITHUB_REPOSITORY}"
+            gh release edit "${TAG}" --title "AgentTame Desk ${TAG}" -F release_notes.md -R "${GITHUB_REPOSITORY}"
+          else
+            gh release create "${TAG}" out/* --title "AgentTame Desk ${TAG}" -F release_notes.md -R "${GITHUB_REPOSITORY}"
+          fi

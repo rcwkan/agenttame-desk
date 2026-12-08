@@ -1,0 +1,77 @@
+# Rust build artifacts
+/target
+**/target/
+Cargo.lock.bak
+
+# Security: Private keys, certificates, secrets, credentials
+*.pk8
+*.key
+*.pem
+*.pfx
+*.p12
+*.crt
+*.csr
+*.cer
+*.pub
+signing.pk8
+signing.pub
+*.token
+*.credentials
+.env
+.env.*
+!.env.example
+
+# Sockets and pipes
+*.sock
+*.socket
+/tmp/*.sock
+
+# Daemon state, bundles, outboxes, last-known-good
+state/
+*-state/
+outbox/
+*.lkg
+bundle.lkg
+bundles/
+*.bundle
+*.bin
+
+# Evidence, audit logs, and runtime logs
+evidence.jsonl
+outbox.jsonl
+*.jsonl
+*.log
+*.pid
+*.url
+
+# Agent configs containing device IDs / pinned keys
+agent.json
+*.local.json
+.dev_runtime/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+ENV/
+
+# OS-generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Editor, Office and IDE configurations
+~$*
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.bak

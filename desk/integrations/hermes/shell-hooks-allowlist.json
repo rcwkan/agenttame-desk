@@ -1,0 +1,6 @@
+{
+  "approvals": [
+    { "event": "pre_tool_call", "command": "/usr/local/bin/tame hook hermes" },
+    { "event": "on_session_start", "command": "/usr/local/bin/tame hook hermes" }
+  ]
+}

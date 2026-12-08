@@ -1,0 +1,28 @@
+[package]
+name = "tame-desktop"
+description = "Desktop apps: AgentTame Desk and the AgentTame Hub in native windows (OS webview)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tame = { path = "../tame" }
+# The OS webview, not a bundled browser: WKWebView (macOS), WebView2 (Windows), WebKitGTK (Linux).
+tao = "0.37"
+wry = "0.57"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# macOS routes Cmd-C/V/Q and friends through the menu bar, so the apps need one.
+muda = "0.21"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage", "NSDockTile"] }
+objc2-foundation = { version = "0.3", features = ["NSData"] }
+
+[[bin]]
+name = "agenttame-desk"
+path = "src/desk.rs"
+
+[[bin]]
+name = "agenttame-hub-app"
+path = "src/hub.rs"

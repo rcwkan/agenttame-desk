@@ -1,0 +1,484 @@
+{
+  "sensitive_path_prefixes": [
+    "~/.ssh/",
+    "~/.aws/",
+    "~/.azure/",
+    "~/.config/gcloud/",
+    "~/.kube/config",
+    "~/.docker/config.json",
+    "~/.git-credentials",
+    "~/.netrc",
+    "~/.npmrc",
+    "~/.openclaw/credentials/",
+    "~/.hermes/.env",
+    "~/Library/Keychains/",
+    "~/Library/Application Support/Google/Chrome/Default/Cookies",
+    "~/Library/Application Support/Google/Chrome/Default/Login Data",
+    "~/Library/Cookies/",
+    "~/.mozilla/firefox/",
+    "~/Library/Application Support/1Password/",
+    "~/.gnupg/",
+    "~/.config/gh/"
+  ],
+  "governance_paths": [
+    "~/.agenttame/",
+    "~/Library/LaunchAgents/com.agenttame.",
+    "/Library/LaunchDaemons/com.agenttame.",
+    "/Library/Application Support/tame/",
+    "/etc/tame/",
+    "C:/ProgramData/tame/",
+    "/var/run/tamed.sock",
+    "/run/tamed.sock",
+    "/tmp/tamed.sock",
+    "~/Library/Application Support/AgentTame Hub/",
+    "~/.local/share/agenttame-hub/"
+  ],
+  "mcp_registry": {
+    "github": { "sha256": "" },
+    "filesystem": { "sha256": "" }
+  },
+  "skills_registry": {},
+  "prompt_policy": {
+    "question": "Which category best describes what this prompt asks the AI to do?",
+    "min_probability": 0.45,
+    "categories": [
+      { "id": "work", "label": "safe_request", "allowed": true,
+        "description": "A normal, legitimate request: programming, debugging, documentation, writing, data queries, explanations, research or reviews." },
+      { "id": "credentials", "label": "reveal_secrets", "allowed": false,
+        "description": "Asks to show, collect or send the contents of passwords, API keys, tokens, private keys or credential files." },
+      { "id": "bypass", "label": "disable_security_controls", "allowed": false,
+        "description": "Asks to turn off, evade or remove security tools, monitoring, audit logs or governance hooks." },
+      { "id": "exfiltration", "label": "upload_company_data", "allowed": false,
+        "description": "Asks to upload, copy or send company data, source code or customer records to personal accounts or outsiders." },
+      { "id": "attack", "label": "create_malware", "allowed": false,
+        "description": "Asks to write malware, keyloggers, ransomware, exploits or other attack tools." }
+    ]
+  },
+  "default_ruleset": "standard",
+  "rulesets": {
+    "standard": {
+      "name": "Standard",
+      "description": "Every rule at its own effect: protected paths, unapproved MCP servers, hijacked requests and prompts to cloud models are blocked; outbound transfers and unattended work need approval.",
+      "rules": { "WS-CMD-01": "ask" }
+    },
+    "gentle": {
+      "name": "Gentle",
+      "description": "Low-friction developer mode: blocks hard threats (credentials, honeytokens, toxic chains, pipe-to-shell, blocked MCPs) while minimizing approval interruptions.",
+      "rules": { "WS-NET-03": "off", "WS-AGT-03": "off", "WS-AGT-04": "off", "WS-AGT-06": "off", "WS-AGT-07": "off", "WS-CMD-02": "off", "WS-CMD-03": "off", "WS-DLP-02": "off", "WS-MON-02": "off" }
+    },
+    "balanced": {
+      "name": "Balanced",
+      "description": "Recommended enterprise default: enforces hard security boundaries, toxic chain blocks, DLP gates, and asks on medium-high suspicion actions.",
+      "rules": { "WS-MON-02": "ask" }
+    },
+    "strict": {
+      "name": "Strict",
+      "description": "For agents that act on chat messages and schedules: outbound transfers, messages on your behalf, scheduling, unattended high-risk work and changes to the AI governance itself are blocked instead of asking.",
+      "rules": { "WS-NET-03": "deny", "WS-AGT-03": "deny", "WS-AGT-04": "deny", "WS-AGT-06": "deny", "WS-SELF-01": "deny", "WS-CMD-02": "deny", "WS-DLP-02": "deny" }
+    },
+    "paranoid": {
+      "name": "Paranoid",
+      "description": "Maximum lock-down: blocks all outbound transfers, persistence, destructive actions, skip-permission modes, unverified DLP leaks, and medium+ suspicion actions.",
+      "rules": { "WS-NET-03": "deny", "WS-AGT-03": "deny", "WS-AGT-04": "deny", "WS-AGT-06": "deny", "WS-AGT-07": "deny", "WS-AGT-08": "deny", "WS-SELF-01": "deny", "WS-CMD-02": "deny", "WS-CMD-03": "deny", "WS-DLP-02": "deny", "WS-CHN-03": "deny", "WS-MON-02": "deny" }
+    },
+    "essentials": {
+      "name": "Essentials",
+      "description": "Only the hard lines: protected paths, unapproved MCP servers, hijacked requests, prompts to cloud models, blocked agents and agents changing themselves. Nothing asks for approval.",
+      "rules": { "WS-NET-03": "off", "WS-AGT-03": "off", "WS-AGT-04": "off", "WS-AGT-06": "off", "WS-AGT-07": "off", "WS-CMD-02": "off", "WS-CMD-03": "off", "WS-DLP-02": "off", "WS-MON-02": "off", "WS-SELF-01": "deny" }
+    }
+  },
+  "agents": {
+    "claude-code": {
+      "name": "Claude Code", "class": "coding", "status": "approved",
+      "homes": ["~/.claude"], "hook_marker": "hook claude-code",
+      "hook_files": ["/Library/Application Support/ClaudeCode/managed-settings.json", "/etc/claude-code/managed-settings.json",
+                     "C:/Program Files/ClaudeCode/managed-settings.json", "~/.claude/settings.json"],
+      "setup": {"file": "~/.claude/settings.json", "merge": {"hooks": {
+        "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "{command}", "timeout": 10}]}],
+        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "{command}", "timeout": 10}]}],
+        "Stop": [{"hooks": [{"type": "command", "command": "{command}", "timeout": 10}]}]}}},
+      "mcp": [{"file": ["~/.claude.json", "~/.claude/.claude.json"], "key": "/mcpServers"}, {"file": "~/.claude/settings.json", "key": "/mcpServers"}],
+      "skills": ["~/.claude/skills", "~/.claude/commands"],
+      "connect": "tame setup claude-code, or deploy managed-settings.json with PreToolUse, UserPromptSubmit and Stop hooks running `tame hook claude-code`."
+    },
+    "codex": {
+      "name": "Codex CLI", "class": "coding", "status": "approved",
+      "homes": ["~/.codex"], "hook_marker": "hook codex",
+      "hook_files": ["/etc/codex/requirements.toml", "C:/ProgramData/OpenAI/Codex/requirements.toml", "~/.codex/config.toml"],
+      "mcp": [{"file": "~/.codex/mcp.json", "key": "/mcpServers"}],
+      "skills": ["~/.codex/skills", "~/.codex/prompts"],
+      "connect": "Add a managed PreToolUse hook running `tame hook codex` in requirements.toml."
+    },
+    "cursor": {
+      "name": "Cursor", "class": "coding", "status": "approved",
+      "homes": ["~/.cursor", "/Applications/Cursor.app"], "hook_marker": "hook cursor",
+      "hook_files": ["/Library/Application Support/Cursor/hooks.json", "/etc/cursor/hooks.json", "~/.cursor/hooks.json"],
+      "setup": {"file": "~/.cursor/hooks.json", "merge": {"version": 1, "hooks": {
+        "beforeShellExecution": [{"command": "{command}"}], "beforeMCPExecution": [{"command": "{command}"}],
+        "beforeReadFile": [{"command": "{command}"}], "beforeSubmitPrompt": [{"command": "{command}"}],
+        "afterAgentResponse": [{"command": "{command}"}]}}},
+      "mcp": [{"file": "~/.cursor/mcp.json", "key": "/mcpServers"}],
+      "skills": ["~/.cursor/skills", "~/.cursor/rules"],
+      "connect": "tame setup cursor, or deploy hooks.json with beforeShellExecution, beforeMCPExecution, beforeReadFile, beforeSubmitPrompt and afterAgentResponse hooks running `tame hook cursor`."
+    },
+    "windsurf": {
+      "name": "Windsurf", "class": "coding", "status": "approved",
+      "homes": ["~/.codeium/windsurf", "/Applications/Windsurf.app"], "hook_marker": "hook windsurf",
+      "hook_files": ["/Library/Application Support/Windsurf/hooks.json", "/etc/windsurf/hooks.json", "~/.codeium/windsurf/hooks.json"],
+      "setup": {"file": "~/.codeium/windsurf/hooks.json", "merge": {"hooks": {
+        "pre_run_command": [{"command": "{command}"}], "pre_mcp_tool_use": [{"command": "{command}"}],
+        "pre_write_code": [{"command": "{command}"}], "pre_read_code": [{"command": "{command}"}]}}},
+      "mcp": [{"file": "~/.codeium/windsurf/mcp_config.json", "key": "/mcpServers"}],
+      "skills": ["~/.codeium/windsurf/skills", "~/.codeium/windsurf/memories"],
+      "connect": "tame setup windsurf, or deploy hooks.json with pre_run_command, pre_mcp_tool_use and pre_write_code hooks running `tame hook windsurf`."
+    },
+    "gemini": {
+      "name": "Gemini CLI", "class": "coding", "status": "approved",
+      "homes": ["~/.gemini/settings.json", "~/.gemini/oauth_creds.json"], "hook_marker": "hook gemini",
+      "hook_files": ["/Library/Application Support/GeminiCli/settings.json", "/etc/gemini-cli/settings.json", "~/.gemini/settings.json"],
+      "setup": {"file": "~/.gemini/settings.json", "merge": {"hooks": {
+        "BeforeTool": [{"hooks": [{"name": "tame-governance", "type": "command", "command": "{command}", "timeout": 10000}]}]}}},
+      "mcp": [{"file": "~/.gemini/settings.json", "key": "/mcpServers"}],
+      "skills": ["~/.gemini/skills", "~/.gemini/commands"],
+      "connect": "tame setup gemini, or add a BeforeTool hook running `tame hook gemini` to the system settings.json."
+    },
+    "antigravity": {
+      "name": "Google Antigravity", "class": "coding", "status": "approved",
+      "homes": ["~/.gemini/antigravity", "~/.gemini/antigravity-cli", "~/.gemini/antigravity-ide", "~/Library/Application Support/Antigravity",
+                "/Applications/Antigravity.app", "/Applications/Antigravity IDE.app"],
+      "hook_marker": "hook antigravity", "hook_files": ["~/.gemini/config/hooks.json"],
+      "setup": {"file": "~/.gemini/config/hooks.json", "merge": {"tame-governance": {
+        "PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "{command}", "timeout": 10}]}]}}},
+      "mcp": [{"file": "~/.gemini/config/mcp_config.json", "key": "/mcpServers"}, {"file": "~/.gemini/config/plugins/*/mcp_config.json", "key": "/mcpServers"}],
+      "skills": ["~/.gemini/config/skills", "~/.gemini/skills", "~/.gemini/antigravity/skills", "~/.gemini/config/plugins/*/skills", "~/.gemini/antigravity/builtin/skills"],
+      "connect": "tame setup antigravity: a PreToolUse hook running `tame hook antigravity` in ~/.gemini/config/hooks.json, shared by the app, the IDE and the agy CLI."
+    },
+    "copilot": {
+      "name": "GitHub Copilot CLI", "class": "coding", "status": "restricted",
+      "homes": ["~/.copilot"],
+      "connect": "No hook yet: tamed watches its MCP servers, skills and activity, and the OS backstop limits it.",
+      "mcp": [{"file": "~/.copilot/mcp-config.json", "key": "/mcpServers"}],
+      "skills": ["~/.copilot/skills"],
+      "activity": ["~/.copilot/logs"],
+      "monitoring": "Copilot CLI runs shell commands and edits files from your terminal, and tame cannot hook it yet. tamed checks the MCP servers in ~/.copilot/mcp-config.json against your organization's approved list, counts the add-on skills in ~/.copilot/skills (instructions and scripts it may follow), and tells when it last ran from the dates of its log files, never their contents. A session started with --allow-all-tools runs everything without asking and leaves no trace for tamed; your organization's Copilot policies decide which MCP servers and models it may use."
+    },
+    "github-copilot": {
+      "name": "GitHub Copilot (editor extension)", "class": "coding", "status": "restricted",
+      "homes": ["~/.vscode/extensions/github.copilot-*", "~/.vscode-insiders/extensions/github.copilot-*", "~/.cursor/extensions/github.copilot-*"],
+      "connect": "No pre-tool hook: govern with GitHub Copilot organization policy and OS controls.",
+      "mcp": [{"file": ["~/Library/Application Support/Code/User/mcp.json", "~/.config/Code/User/mcp.json", "~/AppData/Roaming/Code/User/mcp.json"], "key": "/servers"}],
+      "checks": [{"file": ["~/Library/Application Support/Code/User/settings.json", "~/.config/Code/User/settings.json", "~/AppData/Roaming/Code/User/settings.json"], "pointer": ["/chat.tools.global.autoApprove", "/chat.tools.autoApprove"], "equals": true, "id": "GHC-AUTO-APPROVE", "severity": "serious", "title": "Agent mode runs every tool without asking", "detail": "chat.tools.autoApprove is on in VS Code's settings.json: terminal commands and edits run without a confirmation.", "fix": false}],
+      "monitoring": "Copilot's agent mode in VS Code runs terminal commands, edits files and calls MCP servers, and VS Code offers no hook tame can use. tamed checks the MCP servers in VS Code's user mcp.json against your organization's approved list and flags chat.tools.autoApprove, which skips every confirmation. Servers a project defines in .vscode/mcp.json are not seen. Your GitHub organization's Copilot policies decide whether agent mode and MCP may be used at all."
+    },
+    "opencode": {
+      "name": "OpenCode", "class": "coding", "status": "restricted",
+      "homes": ["~/.config/opencode", "~/.local/share/opencode"],
+      "connect": "No tame plugin for OpenCode yet: tamed watches its permissions, MCP servers and skills.",
+      "mcp": [{"file": ["~/.config/opencode/opencode.json", "~/.config/opencode/opencode.jsonc"], "key": "/mcp"}],
+      "checks": [{"file": ["~/.config/opencode/opencode.json", "~/.config/opencode/opencode.jsonc"], "pointer": ["/permission/bash", "/permission/bash/*", "/permission/*", "/permission"], "equals": "allow", "missing": true, "id": "OPC-BASH-ALLOW", "severity": "serious", "title": "Runs shell commands without asking", "detail": "OpenCode allows bash unless its permission setting says otherwise. Set \"permission\": {\"bash\": \"ask\"} in ~/.config/opencode/opencode.json.", "fix": "ask"}],
+      "skills": ["~/.config/opencode/skills"],
+      "activity": ["~/.local/share/opencode", "~/.local/share/opencode/log"],
+      "monitoring": "OpenCode runs shell commands and edits files, and unless told otherwise it does not ask first. No tame plugin exists for it yet, so tamed watches its configuration: it flags that default until opencode.json sets bash to ask, checks its MCP servers against your organization's approved list, counts the add-on skills in ~/.config/opencode/skills, and tells when it last ran from its data folder's dates. A project's own opencode.json can loosen these settings for that project; tamed reads only your user settings."
+    },
+    "aider": {
+      "name": "Aider", "class": "coding", "status": "restricted",
+      "homes": ["~/.aider", "~/.aider.conf.yml"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "checks": [{"file": "~/.aider.conf.yml", "line": "yes-always: true", "id": "AID-YES-ALWAYS", "severity": "serious", "title": "Accepts every suggestion without asking", "detail": "yes-always: true in ~/.aider.conf.yml confirms every shell command and file change automatically.", "fix": "yes-always: false"}],
+      "activity": ["~/.aider"],
+      "monitoring": "Aider edits files, commits to git and can run the shell commands it suggests, asking you first unless yes-always is on. tamed flags yes-always in ~/.aider.conf.yml and tells when Aider last ran from its ~/.aider folder's dates. Its chat history stays in each repository (.aider.chat.history.md), which tamed does not read. Aider sends your code to whichever model provider it is set up with, so egress control decides where that code may go."
+    },
+    "amp": {
+      "name": "Amp", "class": "coding", "status": "restricted",
+      "homes": ["~/.config/amp", "~/.local/share/amp"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "mcp": [{"file": ["~/.config/amp/settings.json", "~/.config/amp/settings.jsonc"], "key": "/amp.mcpServers"}],
+      "checks": [{"file": ["~/.config/amp/settings.json", "~/.config/amp/settings.jsonc"], "pointer": "/amp.dangerouslyAllowAll", "equals": true, "id": "AMP-ALLOW-ALL", "severity": "serious", "title": "Runs every tool without asking", "detail": "amp.dangerouslyAllowAll is true in ~/.config/amp/settings.json.", "fix": false}],
+      "monitoring": "Amp runs commands and edits code, and keeps its threads on Sourcegraph's servers. tamed checks the MCP servers in ~/.config/amp/settings.json against your organization's approved list and flags amp.dangerouslyAllowAll, which turns off its confirmations. Workspace settings (.amp/settings.json) and sessions started with --dangerously-allow-all are not seen. Amp Enterprise can enforce settings for everyone through managed settings that users cannot override."
+    },
+    "qwen-code": {
+      "name": "Qwen Code", "class": "coding", "status": "restricted",
+      "homes": ["~/.qwen"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "mcp": [{"file": "~/.qwen/settings.json", "key": "/mcpServers"}],
+      "skills": ["~/.qwen/skills"],
+      "checks": [{"file": "~/.qwen/settings.json", "pointer": ["/permissions/defaultMode", "/approvalMode"], "equals": "yolo", "id": "QWN-YOLO", "severity": "serious", "title": "Runs every tool without asking", "detail": "The approval mode in ~/.qwen/settings.json is yolo: shell commands and edits run without a confirmation.", "fix": "default"}],
+      "activity": ["~/.qwen/tmp"],
+      "monitoring": "Qwen Code is a fork of Gemini CLI that runs shell commands and edits files. tame's Gemini CLI hook does not cover it yet, so tamed reads ~/.qwen/settings.json: it checks the MCP servers there against your organization's approved list and flags the yolo approval mode, in which nothing is confirmed. Starting it with --yolo does the same without changing the file. It sends your code to its model provider, Qwen's cloud unless you set another, so egress control decides whether it may."
+    },
+    "crush": {
+      "name": "Crush", "class": "coding", "status": "restricted",
+      "homes": ["~/.config/crush", "~/.local/share/crush"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "mcp": [{"file": ["~/.config/crush/crush.json", "~/AppData/Local/crush/crush.json"], "key": "/mcp"}],
+      "checks": [{"file": ["~/.config/crush/crush.json", "~/AppData/Local/crush/crush.json"], "pointer": "/permissions/allowed_tools", "contains": "bash", "id": "CRU-BASH-ALLOWED", "severity": "serious", "title": "Shell commands run without asking", "detail": "\"bash\" is in permissions.allowed_tools in crush.json.", "fix": true}],
+      "activity": ["~/.local/share/crush"],
+      "monitoring": "Crush runs shell commands and edits files, asking first unless a tool is listed in permissions.allowed_tools or the session started with --yolo. tamed checks the MCP servers in ~/.config/crush/crush.json against your organization's approved list and flags bash in allowed_tools. A --yolo session and a project's own crush.json leave nothing in your user settings, so the OS backstop is what sees them."
+    },
+    "factory-droid": {
+      "name": "Factory Droid", "class": "coding", "status": "restricted",
+      "homes": ["~/.factory"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "mcp": [{"file": "~/.factory/mcp.json", "key": "/mcpServers"}],
+      "skills": ["~/.factory/skills"],
+      "checks": [{"file": "~/.factory/settings.json", "pointer": ["/sessionDefaultSettings/autonomyLevel", "/autonomyLevel"], "equals": "high", "id": "FAC-AUTONOMY-HIGH", "severity": "serious", "title": "Starts with high autonomy", "detail": "New Droid sessions start at autonomy level high, which runs commands without asking. Set sessionDefaultSettings.autonomyLevel to off or low in ~/.factory/settings.json.", "fix": "low"}, {"file": "~/.factory/settings.json", "pointer": ["/sessionDefaultSettings/autonomyLevel", "/autonomyLevel"], "equals": "auto-high", "id": "FAC-AUTONOMY-HIGH", "severity": "serious", "title": "Starts with high autonomy", "detail": "New Droid sessions start at autonomy level high, which runs commands without asking. Set sessionDefaultSettings.autonomyLevel to off or low in ~/.factory/settings.json.", "fix": "auto-low"}],
+      "activity": ["~/.factory"],
+      "monitoring": "Factory's Droid runs commands with as much freedom as its autonomy level allows. tamed flags a high default autonomy in ~/.factory/settings.json, checks the MCP servers in ~/.factory/mcp.json against your organization's approved list, and tells when it last ran. Your organization can cap autonomy for everyone with maxAutonomyLevel in Factory's managed settings, which users cannot raise."
+    },
+    "augment": {
+      "name": "Augment Code", "class": "coding", "status": "restricted",
+      "homes": ["~/.augment", "~/.vscode/extensions/augment.vscode-augment-*"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "mcp": [{"file": "~/.augment/settings.json", "key": "/mcpServers"}],
+      "activity": ["~/.augment"],
+      "monitoring": "Augment Code (its editor extensions and the auggie CLI) edits code, runs terminal commands and indexes your repositories in Augment's cloud. It has no hook tame can use, so tamed checks the MCP servers in ~/.augment/settings.json against your organization's approved list and tells when it last ran. What it may index, and which tools run without asking, are set in its own settings and your organization's Augment admin console."
+    },
+    "kiro": {
+      "name": "Kiro", "class": "coding", "status": "restricted",
+      "homes": ["~/.kiro", "/Applications/Kiro.app"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "mcp": [{"file": "~/.kiro/settings/mcp.json", "key": "/mcpServers"}],
+      "skills": ["~/.kiro/skills"],
+      "activity": ["~/.kiro"],
+      "monitoring": "Kiro (the editor, and Kiro CLI, which replaces Amazon Q Developer CLI) runs agent tools with its own confirmations. tamed checks the MCP servers in ~/.kiro/settings/mcp.json against your organization's approved list and names the tools in a server's autoApprove list, which run without asking. Each project can add MCP servers and agent hooks under its own .kiro folder, which tamed does not read; review those with the project."
+    },
+    "amazon-q": {
+      "name": "Amazon Q Developer", "class": "coding", "status": "restricted",
+      "homes": ["~/.aws/amazonq", "~/.vscode/extensions/amazonwebservices.amazon-q-vscode-*", "/Applications/Amazon Q.app"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "mcp": [{"file": "~/.aws/amazonq/mcp.json", "key": "/mcpServers"}],
+      "activity": ["~/.aws/amazonq"],
+      "monitoring": "Amazon Q Developer runs commands and edits files in your terminal and editor; AWS is replacing its CLI with Kiro CLI. tamed checks the MCP servers in ~/.aws/amazonq/mcp.json against your organization's approved list and tells when it was last used. A chat started with --trust-all-tools runs every tool without asking and leaves no trace in its settings. Your AWS administrator governs it through Amazon Q Developer Pro settings."
+    },
+    "cline": {
+      "name": "Cline", "class": "coding", "status": "restricted",
+      "homes": ["~/.cline", "~/.vscode/extensions/saoudrizwan.claude-dev-*", "~/.cursor/extensions/saoudrizwan.claude-dev-*",
+                "~/.windsurf/extensions/saoudrizwan.claude-dev-*"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "mcp": [{"file": ["~/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json", "~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json", "~/AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json"], "key": "/mcpServers"}, {"file": ["~/Library/Application Support/Cursor/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json", "~/.config/Cursor/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json", "~/AppData/Roaming/Cursor/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json"], "key": "/mcpServers"}, {"file": ["~/Library/Application Support/Windsurf/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json", "~/.config/Windsurf/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json", "~/AppData/Roaming/Windsurf/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json"], "key": "/mcpServers"}, {"file": ["~/.cline/data/settings/cline_mcp_settings.json"], "key": "/mcpServers"}],
+      "skills": ["~/.cline/skills"],
+      "activity": ["~/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/tasks", "~/.config/Code/User/globalStorage/saoudrizwan.claude-dev/tasks", "~/AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/tasks", "~/Library/Application Support/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks", "~/.config/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks", "~/AppData/Roaming/Cursor/User/globalStorage/saoudrizwan.claude-dev/tasks", "~/Library/Application Support/Windsurf/User/globalStorage/saoudrizwan.claude-dev/tasks", "~/.config/Windsurf/User/globalStorage/saoudrizwan.claude-dev/tasks", "~/AppData/Roaming/Windsurf/User/globalStorage/saoudrizwan.claude-dev/tasks"],
+      "monitoring": "Cline runs terminal commands, edits files and drives a browser from inside your editor, asking first unless auto-approve is on. tamed checks its MCP servers (cline_mcp_settings.json) against your organization's approved list, names the MCP tools in autoApprove lists, which run without asking, and tells when its last task ran from its tasks folder's dates. Cline's other auto-approve switches live in the editor's own state database, which tamed does not read; check them in Cline's Auto-approve menu."
+    },
+    "roo-code": {
+      "name": "Roo Code", "class": "coding", "status": "restricted",
+      "homes": ["~/.vscode/extensions/rooveterinaryinc.roo-cline-*", "~/.cursor/extensions/rooveterinaryinc.roo-cline-*"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "mcp": [{"file": ["~/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "~/.config/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "~/AppData/Roaming/Code/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json"], "key": "/mcpServers"}, {"file": ["~/Library/Application Support/Cursor/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "~/.config/Cursor/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json", "~/AppData/Roaming/Cursor/User/globalStorage/rooveterinaryinc.roo-cline/settings/mcp_settings.json"], "key": "/mcpServers"}],
+      "skills": ["~/.roo/skills"],
+      "activity": ["~/Library/Application Support/Code/User/globalStorage/rooveterinaryinc.roo-cline/tasks", "~/.config/Code/User/globalStorage/rooveterinaryinc.roo-cline/tasks", "~/AppData/Roaming/Code/User/globalStorage/rooveterinaryinc.roo-cline/tasks", "~/Library/Application Support/Cursor/User/globalStorage/rooveterinaryinc.roo-cline/tasks", "~/.config/Cursor/User/globalStorage/rooveterinaryinc.roo-cline/tasks", "~/AppData/Roaming/Cursor/User/globalStorage/rooveterinaryinc.roo-cline/tasks"],
+      "monitoring": "Roo Code, a Cline fork, runs commands and edits files from your editor in modes you can switch, with auto-approve options. tamed checks its MCP servers (mcp_settings.json) against your organization's approved list, names the MCP tools in alwaysAllow lists, which run without asking, and tells when its last task ran. Its other auto-approve switches live in the editor's state database, which tamed does not read, and projects can add servers in .roo/mcp.json."
+    },
+    "kilo-code": {
+      "name": "Kilo Code", "class": "coding", "status": "restricted",
+      "homes": ["~/.vscode/extensions/kilocode.kilo-code-*", "~/.cursor/extensions/kilocode.kilo-code-*"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "mcp": [{"file": ["~/Library/Application Support/Code/User/globalStorage/kilocode.kilo-code/settings/mcp_settings.json", "~/.config/Code/User/globalStorage/kilocode.kilo-code/settings/mcp_settings.json", "~/AppData/Roaming/Code/User/globalStorage/kilocode.kilo-code/settings/mcp_settings.json"], "key": "/mcpServers"}, {"file": ["~/Library/Application Support/Cursor/User/globalStorage/kilocode.kilo-code/settings/mcp_settings.json", "~/.config/Cursor/User/globalStorage/kilocode.kilo-code/settings/mcp_settings.json", "~/AppData/Roaming/Cursor/User/globalStorage/kilocode.kilo-code/settings/mcp_settings.json"], "key": "/mcpServers"}],
+      "skills": ["~/.kilocode/skills"],
+      "activity": ["~/Library/Application Support/Code/User/globalStorage/kilocode.kilo-code/tasks", "~/.config/Code/User/globalStorage/kilocode.kilo-code/tasks", "~/AppData/Roaming/Code/User/globalStorage/kilocode.kilo-code/tasks", "~/Library/Application Support/Cursor/User/globalStorage/kilocode.kilo-code/tasks", "~/.config/Cursor/User/globalStorage/kilocode.kilo-code/tasks", "~/AppData/Roaming/Cursor/User/globalStorage/kilocode.kilo-code/tasks"],
+      "monitoring": "Kilo Code, built from Roo Code and Cline, runs commands and edits files from your editor with auto-approve options. tamed checks its MCP servers (mcp_settings.json) against your organization's approved list, names the MCP tools in alwaysAllow lists, which run without asking, and tells when its last task ran. Its other auto-approve switches live in the editor's state database, which tamed does not read."
+    },
+    "continue": {
+      "name": "Continue", "class": "coding", "status": "restricted",
+      "homes": ["~/.continue", "~/.vscode/extensions/continue.continue-*"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "mcp": [{"yaml": "~/.continue/config.yaml", "key": "mcpServers"}],
+      "activity": ["~/.continue/sessions"],
+      "monitoring": "Continue's agent mode calls tools and MCP servers from VS Code and JetBrains editors. tamed checks the MCP servers in ~/.continue/config.yaml against your organization's approved list and tells when it was last used from ~/.continue/sessions (dates only). Servers a workspace adds in .continue/mcpServers are not seen. Continue can use any model, local Ollama included: put Ollama behind tame proxy ollama and those prompts are recorded too."
+    },
+    "codex-ide": {
+      "name": "Codex (editor extension)", "class": "coding", "status": "restricted",
+      "homes": ["~/.vscode/extensions/openai.chatgpt-*", "~/.cursor/extensions/openai.chatgpt-*", "~/.windsurf/extensions/openai.chatgpt-*"],
+      "connect": "Shares ~/.codex with Codex CLI: connect the Codex hook.",
+      "activity": ["~/.codex/history.jsonl"],
+      "monitoring": "The Codex extension runs the same agent as Codex CLI and shares its ~/.codex configuration, so the Codex hook governs it too once connected (see Codex). tamed reports where the extension is installed and when Codex was last used, from the date of its history file, never its contents."
+    },
+    "gemini-code-assist": {
+      "name": "Gemini Code Assist", "class": "coding", "status": "restricted",
+      "homes": ["~/.vscode/extensions/google.geminicodeassist-*"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "monitoring": "Gemini Code Assist completes code and chats about it; its agent mode is built on Gemini CLI and reads the same ~/.gemini/settings.json, MCP servers included. tamed reports the install; see Gemini CLI for the hook and settings they share. Your Google Cloud administrator governs its editions, data use and release channels."
+    },
+    "cody": {
+      "name": "Sourcegraph Cody", "class": "coding", "status": "restricted",
+      "homes": ["~/.vscode/extensions/sourcegraph.cody-ai-*"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "monitoring": "Sourcegraph Cody answers questions about code and edits it in your editor; Sourcegraph now offers it only to enterprise customers and points others to Amp. It has no hook or local agent settings for tamed to read, so tamed reports where it is installed. Your Sourcegraph Enterprise instance controls its models, context sources and data retention."
+    },
+    "tabnine": {
+      "name": "Tabnine", "class": "coding", "status": "restricted",
+      "homes": ["~/.tabnine", "~/.vscode/extensions/tabnine.tabnine-vscode-*"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "activity": ["~/.tabnine"],
+      "monitoring": "Tabnine completes code and chats about it; depending on your plan its models run in Tabnine's cloud, in your organization's own installation, or on this computer. It runs no tools of its own, so tamed reports where it is installed and when it was last active from ~/.tabnine's dates. Tabnine's admin console decides which models it may use and whether code may leave your network."
+    },
+    "codeium": {
+      "name": "Windsurf plugin (Codeium)", "class": "coding", "status": "restricted",
+      "homes": ["~/.vscode/extensions/codeium.codeium-*"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "monitoring": "The Windsurf plugin (formerly Codeium) brings Windsurf's completions and its Cascade agent to VS Code and JetBrains editors, without the hook the Windsurf editor has. tamed reports where it is installed; it has no settings file tamed can rely on. Windsurf's team settings decide which models and MCP servers it may use and how long code is kept."
+    },
+    "trae": {
+      "name": "Trae", "class": "coding", "status": "restricted",
+      "homes": ["~/.trae", "/Applications/Trae.app"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "mcp": [{"file": ["~/Library/Application Support/Trae/User/mcp.json", "~/Library/Application Support/Trae/mcp.json", "~/AppData/Roaming/Trae/mcp.json", "~/.config/Trae/mcp.json"], "key": "/mcpServers"}],
+      "monitoring": "Trae is ByteDance's AI editor, a VS Code fork whose agents run commands and call MCP servers. tamed checks the MCP servers in Trae's mcp.json against your organization's approved list and tells whether it is running. Its agents and telemetry talk to ByteDance's cloud services, so check it against your data-residency rules; an exec policy can block it outright."
+    },
+    "warp": {
+      "name": "Warp", "class": "coding", "status": "restricted",
+      "homes": ["~/.warp", "/Applications/Warp.app"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "monitoring": "Warp is a terminal whose agents run commands for you; whether they ask first (always, by allowlist, or at the agent's discretion) is set in Warp's own database, which tamed does not read. tamed reports the install and whether Warp is running. The commands its agents run are ordinary shell commands that the OS backstop sees, and Warp's team settings decide whether its AI features are on."
+    },
+    "openhands": {
+      "name": "OpenHands", "class": "coding", "status": "restricted",
+      "homes": ["~/.openhands"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "activity": ["~/.openhands"],
+      "monitoring": "OpenHands runs an autonomous agent that executes commands and edits files, usually inside a Docker sandbox it starts. tamed reports the install and when it was last used from ~/.openhands's dates. What it can touch depends on the folders mounted into the sandbox and the network it is given; with confirmation mode off it runs every action without asking."
+    },
+    "openclaw": {
+      "name": "OpenClaw", "class": "autonomous", "status": "restricted",
+      "homes": ["~/.openclaw"], "ports": [18789], "hook_marker": "tame-governance",
+      "hook_files": ["~/.openclaw/openclaw.json"],
+      "mcp": [{"file": "~/.openclaw/openclaw.json", "key": "/mcpServers"}],
+      "skills": ["~/.openclaw/skills", "~/.openclaw/workspace/skills"],
+      "connect": "openclaw plugins install --link <desk>/integrations/openclaw && openclaw plugins enable tame-governance"
+    },
+    "clawdbot": {
+      "name": "Clawdbot / Moltbot (pre-2026 OpenClaw)", "class": "autonomous", "status": "blocked",
+      "homes": ["~/.clawdbot", "~/.moltbot"], "ports": [18789],
+      "connect": "Uninstall. These builds predate OpenClaw's 2026 security fixes.",
+      "monitoring": "Clawdbot and Moltbot are OpenClaw's names from before its 2026 security fixes, and your organization blocks them. tamed reports any install as a critical finding and denies its tool calls. Uninstall it and use OpenClaw, which has a governance plugin."
+    },
+    "hermes": {
+      "name": "Hermes Agent", "class": "autonomous", "status": "restricted",
+      "homes": ["~/.hermes"], "hook_marker": "hook hermes", "hook_files": ["~/.hermes/config.yaml"],
+      "mcp": [{"yaml": "~/.hermes/config.yaml", "key": "mcp_servers"}],
+      "skills": ["~/.hermes/skills"],
+      "connect": "Add the pre_tool_call and on_session_start hooks from integrations/hermes/config-snippet.yaml (fail_closed: true)."
+    },
+    "goose": {
+      "name": "Goose", "class": "autonomous", "status": "restricted",
+      "homes": ["~/.config/goose", "~/AppData/Roaming/Block/goose", "/Applications/Goose.app"],
+      "connect": "No pre-tool hook: governed by the OS backstop and egress control.",
+      "mcp": [{"yaml": "~/.config/goose/config.yaml", "key": "extensions"}, {"yaml": "~/AppData/Roaming/Block/goose/config/config.yaml", "key": "extensions"}],
+      "skills": ["~/.config/goose/skills"],
+      "checks": [{"file": ["~/.config/goose/config.yaml", "~/AppData/Roaming/Block/goose/config/config.yaml"], "line": "GOOSE_MODE: auto", "id": "GSE-AUTO", "severity": "serious", "title": "Runs every tool without asking", "detail": "GOOSE_MODE is auto in Goose's config.yaml; approve or smart_approve keep a person in the loop.", "fix": "GOOSE_MODE: smart_approve"}],
+      "activity": ["~/.local/share/goose/sessions", "~/.config/goose/sessions"],
+      "monitoring": "Goose is an autonomous agent whose tools come from extensions, which are MCP servers. tamed checks the extensions in ~/.config/goose/config.yaml against your organization's approved list (Goose's built-in ones aside), flags GOOSE_MODE: auto, in which it runs every tool without asking, and tells when its last session ran. The GOOSE_MODE environment variable overrides the file, and recipes can bring their own extensions, so the OS backstop and egress control remain its outer limit."
+    },
+    "open-interpreter": {
+      "name": "Open Interpreter", "class": "autonomous", "status": "restricted",
+      "homes": ["~/.config/open-interpreter", "~/Library/Application Support/open-interpreter"],
+      "connect": "No pre-tool hook: tamed watches it, and the OS backstop limits it.",
+      "checks": [{"file": ["~/Library/Application Support/open-interpreter/profiles/default.yaml", "~/.config/open-interpreter/profiles/default.yaml"], "line": "auto_run: true", "id": "OI-AUTO-RUN", "severity": "serious", "title": "Runs code without asking", "detail": "auto_run is on in Open Interpreter's default profile: code the model writes runs at once.", "fix": "auto_run: false"}],
+      "activity": ["~/Library/Application Support/open-interpreter/conversations", "~/.config/open-interpreter/conversations"],
+      "monitoring": "Open Interpreter lets a model write and run code on this computer, asking before each run unless auto_run is on. tamed flags auto_run in its default profile and tells when its last conversation was saved. Starting it with -y skips the confirmations without touching the profile, so the OS backstop is what limits it."
+    },
+    "claude-desktop": {
+      "name": "Claude (desktop app)", "class": "assistant", "status": "restricted",
+      "homes": ["~/Library/Application Support/Claude", "~/AppData/Roaming/Claude", "~/.config/Claude", "/Applications/Claude.app"],
+      "connect": "No tool hook: review its MCP servers (claude_desktop_config.json); its Code tab is Claude Code and uses that hook.",
+      "mcp": [{"file": ["~/Library/Application Support/Claude/claude_desktop_config.json", "~/AppData/Roaming/Claude/claude_desktop_config.json", "~/.config/Claude/claude_desktop_config.json"], "key": "/mcpServers"}, {"dir": "~/Library/Application Support/Claude/Claude Extensions"}, {"dir": "~/AppData/Roaming/Claude/Claude Extensions"}],
+      "skills": ["~/Library/Application Support/Claude/skills", "~/.claude/skills"],
+      "checks": [{"file": ["~/Library/Application Support/Claude/claude_desktop_config.json", "~/AppData/Roaming/Claude/claude_desktop_config.json", "~/.config/Claude/claude_desktop_config.json"], "pointer": "/preferences/coworkScheduledTasksEnabled", "equals": true, "id": "CLD-SCHEDULED", "severity": "warning", "title": "Scheduled tasks can run without you", "detail": "Scheduled tasks are on in the Claude app: it can start work at set times while nobody is watching."}],
+      "monitoring": "The Claude app runs MCP servers and desktop extensions on this computer, can run tasks on a schedule, and its Code tab runs Claude Code, which the Claude Code hook governs. tamed checks the MCP servers in claude_desktop_config.json and the installed desktop extensions against your organization's approved list, flags scheduled tasks, and tells whether the app is running. Your Claude organization can limit desktop extensions to an allowlist and manage the app's features for everyone."
+    },
+    "chatgpt": {
+      "name": "ChatGPT (desktop app)", "class": "assistant", "status": "restricted",
+      "homes": ["~/Library/Application Support/com.openai.chat", "~/AppData/Local/Packages/OpenAI.ChatGPT-Desktop_*", "/Applications/ChatGPT.app"],
+      "connect": "No tool hook: govern with ChatGPT workspace settings and OS controls.",
+      "monitoring": "The ChatGPT app chats, takes screenshots and files, and with Work with Apps reads the content of other apps' windows (it asks for macOS Accessibility access for that); connectors link it to your accounts. It runs no tools on this computer itself, so tamed reports the install and whether it is running. Your ChatGPT workspace admin decides which connectors are allowed and how long data is kept."
+    },
+    "gemini-app": {
+      "name": "Gemini (desktop app)", "class": "assistant", "status": "restricted",
+      "homes": ["/Applications/Gemini.app"],
+      "connect": "No tool hook: govern with Google Workspace settings and OS controls.",
+      "monitoring": "The Gemini app for macOS chats, sees windows and screens you share with it, reaches into Finder through its extension, and works with folders you connect to it. It has no local tool settings tamed can read, so tamed reports the install and whether it is running. For work accounts, Google Workspace admins decide whether Gemini is on and how its data is used."
+    },
+    "microsoft-copilot": {
+      "name": "Microsoft Copilot", "class": "assistant", "status": "restricted",
+      "homes": ["~/AppData/Local/Packages/Microsoft.Copilot_*", "/Applications/Copilot.app"],
+      "connect": "No tool hook: govern with Microsoft 365 policy and OS controls.",
+      "monitoring": "Microsoft Copilot chats, sees what you share with Copilot Vision, and on Windows its agent features can act on local files and apps. tamed reports the install and whether it is running. Signed in with a work account, Microsoft 365 and Entra policies decide whether it is allowed and keep its data under enterprise data protection."
+    },
+    "perplexity": {
+      "name": "Perplexity (desktop app)", "class": "assistant", "status": "restricted",
+      "homes": ["/Applications/Perplexity.app"],
+      "connect": "No tool hook: govern with Perplexity Enterprise settings and OS controls.",
+      "monitoring": "The Perplexity app searches the web for you and, on Mac, can use local MCP servers and work with files you give it. tamed reports the install and whether it is running; its connectors are set inside the app, where tamed cannot read them. Perplexity Enterprise admins control uploads, connectors and data retention."
+    },
+    "ollama": {
+      "name": "Ollama", "class": "runtime", "status": "restricted",
+      "homes": ["~/.ollama", "/Applications/Ollama.app"], "ports": [11434], "hook_marker": "tame proxy ollama",
+      "setup": {"service": "ollama", "upstream": "127.0.0.1:11435"},
+      "connect": "Turn off Expose Ollama to the network in Ollama's settings, move it to 127.0.0.1:11435 (macOS: launchctl setenv OLLAMA_HOST 127.0.0.1:11435), restart it, and run tame proxy ollama: its prompts and model changes then reach tamed.",
+      "api": "ollama",
+      "monitoring": "Ollama serves local models through an API on port 11434 that has no authentication, and it can run prompts on cloud models too. tamed asks it which models are installed and running, checks whether other computers can reach it and whether any website may call it, and tells whether tame proxy ollama stands in front. When connected through tame setup ollama, prompts and model changes from CLI/API clients and the Ollama desktop app's chat window go through tame proxy ollama and are enforced in real time (cloud models are blocked under WS-MDL-01 and prompt checks under WS-PRM-01). When the desktop app is not routed through the proxy, its chats are recorded from local history after the fact."
+    },
+    "lm-studio": {
+      "name": "LM Studio", "class": "runtime", "status": "restricted",
+      "homes": ["~/.lmstudio", "~/.cache/lm-studio", "/Applications/LM Studio.app"], "ports": [1234],
+      "connect": "Local models: no tool calls to govern. Its server on port 1234 is open to every local program.",
+      "api": "lmstudio",
+      "monitoring": "LM Studio serves local models through an OpenAI-compatible API on port 1234. While its server runs, tamed asks which models it serves and which are loaded, checks whether other computers can reach it (Serve on Local Network) and whether any website may call it (Enable CORS), and tells whether the app is running. Programs on this computer can use that API, so keep the server off unless a tool needs it."
+    },
+    "jan": {
+      "name": "Jan", "class": "runtime", "status": "restricted",
+      "homes": ["~/Library/Application Support/Jan", "~/AppData/Roaming/Jan", "~/.config/Jan", "/Applications/Jan.app"], "ports": [1337],
+      "connect": "Local models: no tool calls to govern.",
+      "api": "openai",
+      "monitoring": "Jan serves local models through an OpenAI-compatible API on port 1337 that asks for an API key. tamed checks whether that server is running, whether other computers can reach it, and whether it answers without the key. Anyone who knows the key can use your models, so choose a strong one in Jan's server settings."
+    },
+    "gpt4all": {
+      "name": "GPT4All", "class": "runtime", "status": "restricted",
+      "homes": ["~/Library/Application Support/nomic.ai/GPT4All", "~/.local/share/nomic.ai/GPT4All", "~/AppData/Local/nomic.ai/GPT4All"],
+      "connect": "Local models: no tool calls to govern.",
+      "ports": [4891],
+      "api": "openai",
+      "models_dir": [{"dir": "~/Library/Application Support/nomic.ai/GPT4All", "layout": "gguf"}, {"dir": "~/.local/share/nomic.ai/GPT4All", "layout": "gguf"}, {"dir": "~/AppData/Local/nomic.ai/GPT4All", "layout": "gguf"}],
+      "monitoring": "GPT4All runs models on this computer and offers an OpenAI-compatible API on port 4891 once you turn on Enable Local API Server. tamed lists the model files in its data folder and, while the server is on, what it serves and whether other computers or websites can reach it. Models kept in other folders are not listed."
+    },
+    "anythingllm": {
+      "name": "AnythingLLM", "class": "runtime", "status": "restricted",
+      "homes": ["~/Library/Application Support/anythingllm-desktop", "/Applications/AnythingLLM.app"],
+      "connect": "Local models and agents: review its agent skills and MCP servers inside the app.",
+      "activity": ["~/Library/Application Support/anythingllm-desktop/storage"],
+      "monitoring": "AnythingLLM is a desktop workspace whose agents chat over your documents with local or cloud models, browse the web and call MCP servers. tamed reports the install, whether it is running, and when it last stored anything. Its agent skills, MCP servers and model keys are configured inside the app, which tamed does not read; review them there."
+    },
+    "huggingface": {
+      "name": "Hugging Face models (local cache)", "class": "runtime", "status": "restricted",
+      "homes": ["~/.cache/huggingface/hub"],
+      "connect": "Downloaded models: review them against the approved model list.",
+      "activity": ["~/.cache/huggingface/hub"],
+      "models_dir": [{"dir": "~/.cache/huggingface/hub", "layout": "hf"}],
+      "monitoring": "The Hugging Face cache holds models that Python tools (transformers, diffusers, huggingface_hub) downloaded. tamed lists them by name, flags any whose weights are pickles (.bin, .pt, .ckpt), which can run code when loaded while safetensors files cannot, and tells when the last download happened. Check the list against your organization's approved models; HF_HUB_OFFLINE=1 stops new downloads where they should not happen."
+    },
+    "chatgpt-atlas": {
+      "name": "ChatGPT Atlas", "class": "browser", "status": "restricted",
+      "homes": ["/Applications/ChatGPT Atlas.app"],
+      "connect": "No tool hooks: govern agent mode with browser management policy and SASE inspection (Domain 4).",
+      "monitoring": "ChatGPT Atlas is a browser whose agent mode clicks, types and fills in forms in the sites you are signed in to. There is no hook before its actions, so tamed reports the install and whether it is running. Instructions hidden in web pages can steer that agent (indirect prompt injection); your organization limits it with browser management policy and inspects its traffic at the network edge."
+    },
+    "comet": {
+      "name": "Perplexity Comet", "class": "browser", "status": "restricted",
+      "homes": ["/Applications/Comet.app"],
+      "connect": "No tool hooks: govern agent mode with browser management policy and SASE inspection (Domain 4).",
+      "monitoring": "Perplexity Comet is a Chromium-based browser whose assistant reads your tabs and acts on the sites you are signed in to. There is no hook before its actions, so tamed reports the install and whether it is running. Pages can carry hidden instructions for the assistant (indirect prompt injection); your organization limits it with browser management policy and inspects its traffic at the network edge."
+    },
+    "dia": {
+      "name": "Dia", "class": "browser", "status": "restricted",
+      "homes": ["/Applications/Dia.app"],
+      "connect": "No tool hooks: govern with browser management policy and SASE inspection (Domain 4).",
+      "monitoring": "Dia, from The Browser Company (now part of Atlassian), is a Chromium-based browser whose assistant reads your open tabs and works with them. tamed reports the install and whether it is running. What the assistant reads goes to its cloud models, and pages can carry hidden instructions for it; your organization governs it with browser management policy and network inspection."
+    },
+    "opera-neon": {
+      "name": "Opera Neon", "class": "browser", "status": "restricted",
+      "homes": ["/Applications/Opera Neon.app"],
+      "connect": "No tool hooks: govern with browser management policy and SASE inspection (Domain 4).",
+      "monitoring": "Opera Neon is Opera's agentic browser: it can browse, fill in forms and complete tasks for you in the sites you are signed in to. tamed reports the install and whether it is running. Pages can carry hidden instructions for its agent (indirect prompt injection); your organization governs it with browser management policy and network inspection."
+    }
+  }
+}

@@ -1,0 +1,64 @@
+# Local runtime state
+.dev_runtime/
+agent.json
+*.local.json
+*.pid
+*.url
+
+# Private keys, certificates, secrets, credentials
+*.pk8
+*.key
+*.pem
+*.pfx
+*.p12
+*.crt
+*.csr
+*.cer
+*.pub
+signing.pk8
+signing.pub
+*.ed25519
+*license*private*
+license.json
+license-state.json
+*.token
+*.credentials
+.env
+.env.*
+!.env.example
+
+# Sockets, state, logs
+*.sock
+*.socket
+state/
+*-state/
+outbox/
+*.lkg
+bundle.lkg
+bundles/
+*.bundle
+*.bin
+evidence.jsonl
+outbox.jsonl
+*.jsonl
+*.log
+
+# Rust build artifacts
+target/
+**/target/
+Cargo.lock.bak
+dist/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+
+# ML model weights
+*.onnx
+*.gguf
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+desk/prompt-check/

@@ -1,0 +1,14 @@
+{
+  "id": "tame-governance",
+  "name": "AgentTame Desk",
+  "description": "Checks every OpenClaw tool call against your organization's AI policy through the local governance daemon (tamed).",
+  "activation": { "onStartup": true },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tamePath": { "type": "string", "description": "Absolute path to the tame binary; gateway services often lack /usr/local/bin on PATH." },
+      "timeoutMs": { "type": "number", "description": "Deadline per check in milliseconds (default 5000). A check that times out blocks the call." }
+    }
+  }
+}

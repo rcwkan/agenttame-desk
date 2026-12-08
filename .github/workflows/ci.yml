@@ -1,0 +1,15 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  desk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --manifest-path desk/Cargo.toml
+      - run: cargo build --release --manifest-path desk/Cargo.toml -p tame --bin tame --bin tamed --bin tamehub

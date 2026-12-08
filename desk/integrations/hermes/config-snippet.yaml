@@ -1,0 +1,13 @@
+# Merge into ~/.hermes/config.yaml (each profile has its own). Every tool call is checked by the local governance
+# daemon; the session-start hook tells it which chat platform (Telegram, Discord, ...) each session comes from.
+#
+# fail_closed is essential: without it Hermes PROCEEDS when the hook errors or times out.
+# Hermes runs hooks without a shell, so give the absolute path to tame.
+hooks:
+  pre_tool_call:
+    - command: "/usr/local/bin/tame hook hermes"
+      timeout: 10
+      fail_closed: true
+  on_session_start:
+    - command: "/usr/local/bin/tame hook hermes"
+      timeout: 5

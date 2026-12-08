@@ -1,0 +1,18 @@
+[workspace]
+members = ["crates/*"]
+# The desktop apps link the OS webview (WebKitGTK on Linux), so a plain `cargo build` / `cargo test` leaves them
+# out and agent builds need no GUI libraries. Build them with `cargo build --release -p tame-desktop`.
+default-members = ["crates/tame", "crates/tame-macos", "crates/tame-linux", "crates/tame-windows"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Small, fast binaries: the shim is spawned on every tool call.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentTame Hub</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand brand-hub">
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.7"/>
+      <circle cx="12" cy="3.8" r="1.6" stroke="currentColor" stroke-width="1.5"/>
+      <circle cx="19.1" cy="16.1" r="1.6" stroke="currentColor" stroke-width="1.5"/>
+      <circle cx="4.9" cy="16.1" r="1.6" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M12 5.4V9M17.7 15.3l-3.1-1.8M6.3 15.3l3.1-1.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+    </svg>
+    <div>
+      <h1>AgentTame Hub</h1>
+      <p>AgentTame Desk</p>
+    </div>
+  </div>
+  <nav class="tabs" id="nav-tabs" aria-label="Sections">
+    <a href="#overview" data-view="overview" data-icon="home" title="The fleet at a glance: devices, decisions, blocks">Overview</a>
+    <a href="#alerts" data-view="alerts" data-icon="warning" title="Fleet correlation alerts, triage status, and containment">Alerts</a>
+    <a href="#reports" data-view="reports" data-icon="chart" title="What the AI agents did over time, and exports">Reports</a>
+    <a href="#devices" data-view="devices" data-icon="laptop" title="Linked workstations and when each checked in">Devices</a>
+    <a href="#sessions" data-view="sessions" data-icon="group" title="Cross-step agent session timelines and honeytokens">Sessions</a>
+    <a href="#groups" data-view="groups" data-icon="group" title="Groups of workstations with their own rule sets, skills and settings">Groups</a>
+    <a href="#agents" data-view="agents" data-icon="bot" title="AI found across the fleet, with their skills and MCP servers">Agents</a>
+    <a href="#evidence" data-view="evidence" data-icon="log" title="Every decision the fleet reported, and why">Evidence</a>
+    <a href="#compliance" data-view="compliance" data-icon="shield" title="NIST AI RMF, ISO 42001, EU AI Act, OWASP ASI, OCSF SIEM, and Audit chain">Compliance</a>
+    <a href="#policy" data-view="policy" data-icon="shield" title="The live policy bundle and its rollout">Policy</a>
+    <a href="#settings" data-view="settings" data-icon="gear" title="Linking, rule sets, exceptions, device settings, the AI catalog and the cluster">Settings</a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="live" id="live-status" aria-live="polite"><span class="pulse off" id="pulse"></span><span id="updated">Connecting…</span>
+    <button class="btn" type="button" id="refresh-now" hidden>Refresh</button></div>
+  <div class="auth-bar" id="auth-bar" hidden></div>
+</header>
+
+<main id="main"></main>
+
+<footer id="footer"></footer>
+
+<script src="/common.js"></script>
+<script src="/hub.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "name": "tame-governance-openclaw",
+  "version": "0.1.1",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "openclaw": { "extensions": ["./index.js"] },
+  "peerDependencies": { "openclaw": "*" },
+  "scripts": { "test": "node --test" }
+}

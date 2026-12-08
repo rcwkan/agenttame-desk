@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentTame Desk</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand brand-workstation">
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.7"/>
+      <circle cx="12" cy="3.8" r="1.6" stroke="currentColor" stroke-width="1.5"/>
+      <circle cx="19.1" cy="16.1" r="1.6" stroke="currentColor" stroke-width="1.5"/>
+      <circle cx="4.9" cy="16.1" r="1.6" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M12 5.4V9M17.7 15.3l-3.1-1.8M6.3 15.3l3.1-1.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+    </svg>
+    <div>
+      <h1>AgentTame Desk</h1>
+      <p id="device">Connecting to the governance daemon…</p>
+    </div>
+  </div>
+  <nav class="tabs" aria-label="Sections">
+    <a href="#view=overview" data-view="overview" data-icon="home" title="Governance on this device and the AI agents it found">Overview</a>
+    <a href="#view=logs" data-view="logs" data-icon="log" title="Every decision on your AI agents' tool calls, and why">Logs</a>
+    <a href="#view=reports" data-view="reports" data-icon="chart" title="What your AI agents did over time">Reports</a>
+    <a href="#view=settings" data-view="settings" data-icon="gear" title="Enforcement, mode, AI agents, rule sets and this app">Settings</a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="live" aria-live="polite"><span id="status"></span><span id="updated"></span>
+    <button class="btn" type="button" id="refresh-now" hidden>Refresh</button></div>
+</header>
+
+<main id="main">
+  <div class="banner" id="down" hidden role="alert"></div>
+  <div class="kill-banner" id="kill-banner" hidden role="alert"></div>
+  <section class="card" id="approvals-card" hidden aria-labelledby="approvals-title">
+    <div class="card-head">
+      <div>
+        <h2 id="approvals-title">Pending tool approvals</h2>
+        <p>AI tool calls paused awaiting your decision (Allow once, Allow for session, or Deny).</p>
+      </div>
+    </div>
+    <div id="approvals-list"></div>
+    <p class="note" id="approvals-msg" role="status" aria-live="polite"></p>
+  </section>
+  <div class="view" id="view-overview">
+    <section class="card" aria-labelledby="gov-title">
+      <div class="card-head">
+        <div>
+          <h2 id="gov-title">Governance on this device</h2>
+          <p>Switch governance on or off for your AI agents, and choose how closely they are governed.</p>
+        </div>
+        <div class="toolbar" id="kill-switch-bar"></div>
+      </div>
+      <div id="gov"></div>
+      <p class="note" id="gov-msg" role="status" aria-live="polite"></p>
+    </section>
+    <section class="kpis" id="kpis" aria-label="Governance status"></section>
+    <section class="card" id="posture-card" aria-labelledby="posture-title">
+      <div class="card-head">
+        <div>
+          <h2 id="posture-title">AI Control &amp; Threat Posture</h2>
+          <p>Protection preset, cryptographic hash chain, canary honeytokens, credential exposures, and red-team eval.</p>
+        </div>
+        <div class="toolbar" id="posture-tools"></div>
+      </div>
+      <div id="posture-body"></div>
+      <p class="note" id="posture-msg" role="status" aria-live="polite"></p>
+    </section>
+    <section class="card" aria-labelledby="agents-title">
+      <div class="card-head">
+        <div>
+          <h2 id="agents-title">AI agents on this device</h2>
+          <p>Coding agents, autonomous agents, AI assistant apps, local models and agentic browsers found for your account, and
+            whether governance covers them.</p>
+        </div>
+        <div class="toolbar" id="agents-toolbar"></div>
+      </div>
+      <p id="agents-sort-status" role="status" class="visually-hidden"></p>
+      <div id="agents"></div>
+    </section>
+  </div>
+
+  <div class="view" id="view-logs" hidden>
+    <section class="card" aria-labelledby="decisions-title">
+      <div class="card-head">
+        <div>
+          <h2 id="decisions-title">Your AI tool decisions</h2>
+          <p>Every decision the log on this device keeps for your account, newest first. Select a row to see why.</p>
+        </div>
+      </div>
+      <div class="toolbar filters" id="filters"></div>
+      <div id="decisions"></div>
+      <p class="note" id="logs-note" role="status" aria-live="polite"></p>
+      <p class="note">Shows decisions for your account on this device only. Commands, file paths and tool arguments are kept as
+        evidence (secret-named fields redacted, long values cut); prompt and answer text only when Settings › Advanced keeps it.</p>
+    </section>
+  </div>
+
+  <div class="view" id="view-reports" hidden>
+    <div class="toolbar" id="report-tools"></div>
+    <div class="export-banner" id="report-export-status" hidden role="status" aria-live="polite"></div>
+    <section class="kpis" id="report-kpis" aria-label="Report summary"></section>
+    <section class="card" aria-labelledby="report-timeline-title">
+      <div class="card-head">
+        <div><h2 id="report-timeline-title">Your decisions over time</h2><p id="report-timeline-sub"></p></div>
+        <div class="legend" aria-label="Legend"><span><i class="swatch deny" aria-hidden="true"></i>Blocked</span>
+          <span><i class="swatch ask" aria-hidden="true"></i>Needs approval</span><span><i class="swatch allow" aria-hidden="true"></i>Allowed</span></div>
+        <button class="btn" type="button" id="report-chart-toggle">Show table</button>
+      </div>
+      <div class="chart" id="report-timeline"></div>
+    </section>
+    <h2 class="section-title">What your AI agents did</h2>
+    <div class="row" id="report-decisions"></div>
+    <h2 class="section-title">Monitoring</h2>
+    <div class="row row-tables" id="report-monitoring"></div>
+    <p class="note" id="report-note" role="status" aria-live="polite"></p>
+  </div>
+
+  <div class="view settings-layout" id="view-settings" hidden>
+    <div class="settings-bar" id="settings-bar"></div>
+    <div class="subtabs" id="settings-subtabs" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
+      <button type="button" role="tab" id="tab-enforce" aria-controls="pane-enforce" data-tab="enforce" data-icon="shield" aria-selected="true" class="active"><span class="st-text"><span class="st-label">Enforcement</span><span class="st-hint">Blocking and prompt check</span></span></button>
+      <button type="button" role="tab" id="tab-link" aria-controls="pane-link" data-tab="link" data-icon="link" aria-selected="false"><span class="st-text"><span class="st-label">Mode</span><span class="st-hint">Standalone or AgentTame Hub</span></span></button>
+      <button type="button" role="tab" id="tab-agents" aria-controls="pane-agents" data-tab="agents" data-icon="bot" aria-selected="false"><span class="st-text"><span class="st-label">AI Agents</span><span class="st-hint">Levels, rule sets, hooks</span></span></button>
+      <button type="button" role="tab" id="tab-skills-mcp" aria-controls="pane-skills-mcp" data-tab="skills-mcp" data-icon="mcp" aria-selected="false"><span class="st-text"><span class="st-label">Skills &amp; MCP</span><span class="st-hint">MCP servers and skills</span></span></button>
+      <button type="button" role="tab" id="tab-rulesets" aria-controls="pane-rulesets" data-tab="rulesets" data-icon="rules" aria-selected="false"><span class="st-text"><span class="st-label">Rule Sets</span><span class="st-hint">Rules, paths, exceptions</span></span></button>
+      <button type="button" role="tab" id="tab-service" aria-controls="pane-service" data-tab="service" data-icon="power" aria-selected="false"><span class="st-text"><span class="st-label">Service</span><span class="st-hint">Restart or stop the daemon</span></span></button>
+      <button type="button" role="tab" id="tab-advanced" aria-controls="pane-advanced" data-tab="advanced" data-icon="terminal" aria-selected="false"><span class="st-text"><span class="st-label">Advanced</span><span class="st-hint">Scanner and file locations</span></span></button>
+      <button type="button" role="tab" id="tab-app" aria-controls="pane-app" data-tab="app" data-icon="palette" aria-selected="false"><span class="st-text"><span class="st-label">This App</span><span class="st-hint">Theme, refresh, density</span></span></button>
+      <button type="button" role="tab" id="tab-about" aria-controls="pane-about" data-tab="about" data-icon="info" aria-selected="false"><span class="st-text"><span class="st-label">About</span><span class="st-hint">Version, license, updates</span></span></button>
+      <button type="button" role="tab" id="tab-all" data-tab="all" data-icon="card" aria-selected="false"><span class="st-text"><span class="st-label">All</span><span class="st-hint">Every setting on one page</span></span></button>
+    </div>
+
+    <div class="settings-body">
+    <div class="settings-pane" id="pane-enforce" role="tabpanel" aria-labelledby="tab-enforce">
+      <section class="card settings" aria-labelledby="enforce-title">
+        <div class="card-head">
+          <div>
+            <h2 id="enforce-title">Enforcement</h2>
+            <p>Whether this device enforces policy, or only records what policy would decide. Observe only blocks nothing,
+              for every AI, whatever its level.</p>
+          </div>
+        </div>
+        <div id="enforce"></div>
+        <p class="note" id="enforce-msg" role="status" aria-live="polite"></p>
+      </section>
+      <section class="card settings" aria-labelledby="prompt-check-title">
+        <div class="card-head">
+          <div>
+            <h2 id="prompt-check-title">Prompt check &amp; AI Control Layer</h2>
+            <p>Checks each prompt sent to an AI against the input prompt policy with mini-Jev, and controls Tier-2/Tier-3 semantic monitors and canary honeytokens.</p>
+          </div>
+        </div>
+        <div id="prompt-check"></div>
+        <div id="ai-control-opts"></div>
+        <p class="note" id="prompt-check-msg" role="status" aria-live="polite"></p>
+      </section>
+    </div>
+
+    <div class="settings-pane" id="pane-link" role="tabpanel" aria-labelledby="tab-link" hidden>
+      <section class="card settings" aria-labelledby="link-title">
+        <div class="card-head">
+          <div>
+            <h2 id="link-title">Mode</h2>
+            <p><strong>Standalone</strong>: this device governs AI on its own, with no AgentTame Hub: its own policy, rule
+              sets, protected paths, MCP servers and levels, all set on these pages, and its evidence stays here.
+              <strong>AgentTame Hub</strong>: linked to your organization's AgentTame Hub, it enforces the policy the
+              AgentTame Hub signs and reports its tool decisions and AI inventory there. It switches only once the link
+              succeeds, and keeps enforcing that policy while the AgentTame Hub is offline.</p>
+          </div>
+        </div>
+        <div id="mode-switch"></div>
+        <div id="link-state"></div>
+        <div id="link-form"></div>
+        <p class="note" id="link-msg" role="status" aria-live="polite"></p>
+      </section>
+    </div>
+
+    <div class="settings-pane pane-wide" id="pane-agents" role="tabpanel" aria-labelledby="tab-agents" hidden>
+      <section class="card settings" aria-labelledby="settings-title">
+        <div class="card-head">
+          <div>
+            <h2 id="settings-title">AI agents</h2>
+            <p>Which AI this device looks for, how closely each one is governed, its rule set and its governance hook.
+              Select an AI for all of its settings.</p>
+          </div>
+          <div class="toolbar"><button class="btn" type="button" id="rescan">Rescan now</button></div>
+        </div>
+        <div id="levels"></div>
+        <div id="catalog"></div>
+        <div class="custom">
+          <h3>Detect more AI</h3>
+          <p class="small muted">Anything else to look for: a folder in each user's home (<span class="mono">~/.tool</span>) or an
+            app installed for everyone (<span class="mono">/Applications/Tool.app</span>). A trailing <span class="mono">*</span>
+            matches versioned folder names.</p>
+          <div id="custom-list"></div>
+          <div id="custom-form"></div>
+        </div>
+        <p class="note" id="settings-note"></p>
+        <p class="note" id="settings-msg" role="status" aria-live="polite"></p>
+      </section>
+    </div>
+
+    <div class="settings-pane pane-wide" id="pane-skills-mcp" role="tabpanel" aria-labelledby="tab-skills-mcp" hidden>
+      <section class="card settings" aria-labelledby="skills-mcp-title">
+        <div class="card-head">
+          <div>
+            <h2 id="skills-mcp-title">Skills &amp; MCP management</h2>
+            <p>Inspect and control individual MCP servers and skills per AI agent. Toggle items On/Off in your local agent
+              configurations, or approve and block them for one AI or across all AIs. Each item carries a trust score from 0 to
+              100, a heuristic from its policy status and settings; open an item to see how it was scored.</p>
+          </div>
+          <div class="toolbar"><button class="btn" type="button" id="request-open" hidden>Request an MCP server or skill</button><button class="btn" type="button" id="skills-mcp-rescan">Rescan now</button></div>
+        </div>
+        <div class="toolbar filters" id="skills-mcp-filters"></div>
+        <p class="note" id="skills-mcp-msg" role="status" aria-live="polite"></p>
+      </section>
+      <section class="card settings" aria-labelledby="requests-title">
+        <div class="card-head">
+          <div>
+            <h2 id="requests-title">Your requests</h2>
+            <p>What you asked your organization to approve, and the answer so far. An answer is the policy your device runs:
+              approved, blocked, or still waiting.</p>
+          </div>
+        </div>
+        <div id="requests-list"></div>
+      </section>
+      <section class="card settings" id="mcp-manage-card" aria-labelledby="mcp-manage-title">
+        <div class="card-head">
+          <div>
+            <h2 id="mcp-manage-title">MCP servers</h2>
+            <p>Servers configured per AI. Switching an item Off moves it out of the active server map; policy blocks are
+              enforced on tool calls (WS-MCP-02).</p>
+          </div>
+        </div>
+        <div id="mcp-add-form"></div>
+        <div id="mcp-manage"></div>
+      </section>
+      <section class="card settings" id="skills-manage-card" aria-labelledby="skills-manage-title">
+        <div class="card-head">
+          <div>
+            <h2 id="skills-manage-title">Skills</h2>
+            <p>Add-on and built-in skills found for each AI. Switching a user or plugin skill Off moves it to
+              <span class="mono">.agenttame-disabled</span>; policy blocks are enforced when an AI reads or runs them (WS-SKL-01).</p>
+          </div>
+          <div class="toolbar" id="skills-bulk-actions"></div>
+        </div>
+        <div id="skill-add-form"></div>
+        <div id="skills-manage"></div>
+        <p class="note" id="skills-mcp-note"></p>
+      </section>
+      <section class="card settings" id="skill-search-card" aria-labelledby="skill-search-title">
+        <div class="card-head">
+          <div>
+            <h2 id="skill-search-title">Find skills in trusted sources</h2>
+            <p>Skills from vetted, openly licensed catalogs: <span id="skill-sources">the vendors' own, and widely used
+              community projects</span>. Each is read at one commit, so what you install is what you see here, and every
+              skill is checked by the same scanner as an installed one: a flagged skill is not installed from here. Pick
+              an AI to install a skill for it, remove one installed from here, or approve, monitor or block it. Monitored
+              skills run, and each use is recorded (WS-SKL-02).</p>
+          </div>
+          <div class="toolbar"><button class="btn" type="button" id="skill-search-refresh">Check for new skills</button></div>
+        </div>
+        <div class="toolbar filters" id="skill-search-bar"></div>
+        <p class="note" id="skill-search-msg" role="status" aria-live="polite"></p>
+        <div id="skill-search-results"></div>
+      </section>
+    </div>
+
+    <div class="settings-pane pane-wide" id="pane-rulesets" role="tabpanel" aria-labelledby="tab-rulesets" hidden>
+      <section class="card settings" aria-labelledby="rulesets-title">
+        <div class="card-head">
+          <div>
+            <h2 id="rulesets-title">Rule sets</h2>
+            <p>What each rule set makes of each policy rule: block the tool call, ask for approval, or let it through. Each AI
+              runs under one rule set.</p>
+          </div>
+        </div>
+        <div id="rulesets"></div>
+        <p class="note" id="rulesets-msg" role="status" aria-live="polite"></p>
+      </section>
+      <section class="card settings" aria-labelledby="protects-title">
+        <div class="card-head">
+          <div>
+            <h2 id="protects-title">What the rules protect</h2>
+            <p>The paths no AI may read or touch (WS-CRED-01) and the MCP servers AIs may call (WS-MCP-02), the same under
+              every rule set.</p>
+          </div>
+        </div>
+        <div id="protects"></div>
+        <p class="note" id="protects-msg" role="status" aria-live="polite"></p>
+      </section>
+      <section class="card settings" aria-labelledby="exceptions-title">
+        <div class="card-head">
+          <div>
+            <h2 id="exceptions-title">Exceptions</h2>
+            <p>Standing answers for calls like ones in the log: allow what a rule flagged, or ask or block calls no rule
+              did. A block or ask exception always beats an allow.</p>
+          </div>
+        </div>
+        <div id="exceptions"></div>
+        <p class="note" id="exceptions-msg" role="status" aria-live="polite"></p>
+      </section>
+    </div>
+
+    <div class="settings-pane" id="pane-service" role="tabpanel" aria-labelledby="tab-service" hidden>
+      <section class="card settings" aria-labelledby="service-title">
+        <div class="card-head">
+          <div>
+            <h2 id="service-title">Governance service</h2>
+            <p>The governance daemon that answers your AI agents' hooks: which process it is, and restarting or stopping
+              it. On a managed device your organization runs it for everyone; on your own desktop this app can run it for
+              you, at every login, until you link it to an AgentTame Hub.</p>
+          </div>
+        </div>
+        <div id="service"></div>
+        <p class="note" id="service-msg" role="status" aria-live="polite"></p>
+        <div id="service-log"></div>
+      </section>
+    </div>
+
+    <div class="settings-pane" id="pane-advanced" role="tabpanel" aria-labelledby="tab-advanced" hidden>
+      <section class="card settings" aria-labelledby="advanced-title">
+        <div class="card-head">
+          <div>
+            <h2 id="advanced-title">Advanced</h2>
+            <p>How the scanner looks for AI, and where this device keeps its governance files.</p>
+          </div>
+        </div>
+        <div id="advanced-form"></div>
+        <h3>This device</h3>
+        <div id="advanced-info"></div>
+        <p class="note" id="advanced-msg" role="status" aria-live="polite"></p>
+      </section>
+    </div>
+
+    <div class="settings-pane" id="pane-app" role="tabpanel" aria-labelledby="tab-app" hidden>
+      <section class="card settings" aria-labelledby="app-title">
+        <div class="card-head">
+          <div>
+            <h2 id="app-title">This app</h2>
+            <p>How this app looks and behaves for you. Saved in your own folder, so they apply in the desktop app and in the
+              browser alike.</p>
+          </div>
+        </div>
+        <div id="app-prefs"></div>
+        <p class="note" id="app-msg" role="status" aria-live="polite"></p>
+      </section>
+    </div>
+
+    <div class="settings-pane" id="pane-about" role="tabpanel" aria-labelledby="tab-about" hidden>
+      <section class="card settings" aria-labelledby="about-title">
+        <div class="card-head">
+          <div>
+            <h2 id="about-title">About AgentTame Desk</h2>
+            <p>Application version, developer contact, open-source license, and source repository.</p>
+          </div>
+        </div>
+        <div id="about-info"></div>
+        <div class="toolbar about-actions" id="about-actions"></div>
+        <p class="note" id="about-msg" role="status" aria-live="polite"></p>
+      </section>
+      <section class="card settings" aria-labelledby="about-updates-title">
+        <div class="card-head">
+          <div>
+            <h2 id="about-updates-title">Software updates</h2>
+            <p>Check GitHub Releases for newer builds, review release notes, verify SHA-256 checksums, and launch or run the installer.</p>
+          </div>
+        </div>
+        <div id="about-update-status"></div>
+        <div class="toolbar about-actions" id="about-update-actions"></div>
+        <p class="note" id="about-update-msg" role="status" aria-live="polite"></p>
+      </section>
+      <section class="card settings" aria-labelledby="about-disclaimers-title">
+        <div class="card-head">
+          <div>
+            <h2 id="about-disclaimers-title">Disclaimers &amp; notices</h2>
+            <p>Important warranty, AI governance scope, local storage, and update integrity notices.</p>
+          </div>
+        </div>
+        <div id="about-disclaimers"></div>
+      </section>
+    </div>
+    </div>
+  </div>
+</main>
+
+<dialog id="first-run-dialog" class="init-dialog" aria-labelledby="first-run-title"></dialog>
+<dialog id="update-dialog" class="init-dialog update-dialog" aria-labelledby="update-dialog-title"></dialog>
+
+<script src="/common.js"></script>
+<script src="/desk.js"></script>
+</body>
+</html>
