@@ -2,6 +2,8 @@
 
 **AgentTame Desk** is the workstation runtime AI governance agent (`AgentTame Desk.app` / `agenttame-desk`, local daemon `tamed`, and hook shim `tame`) for macOS, Linux, and Windows.
 
+**Website:** https://agenttame.pages.dev/
+
 > This repository is published from a private primary; open issues and PRs here.
 
 ## Easy Install (macOS & Linux)
