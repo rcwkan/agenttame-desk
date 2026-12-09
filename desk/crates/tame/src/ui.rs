@@ -78,12 +78,14 @@ fn serve(conn: &TcpStream, port: u16, token: &str) -> io::Result<()> {
         return http::asset(conn, name, body);
     }
     let api = matches!((req.method.as_str(), req.path.as_str()),
-        ("GET", "/api/status" | "/api/service" | "/api/prefs" | "/api/approvals" | "/api/verify" | "/api/telemetry-preview" | "/api/about")
+        ("GET", "/api/status" | "/api/service" | "/api/prefs" | "/api/approvals" | "/api/verify" | "/api/telemetry-preview" | "/api/about" | "/api/models" | "/api/uninstall/preview")
             | ("POST", "/api/settings" | "/api/setup" | "/api/mcp-wrap" | "/api/item" | "/api/rescan" | "/api/link" | "/api/unlink" | "/api/history" | "/api/export"
                 | "/api/export/open" | "/api/export/reveal"
                 | "/api/service" | "/api/daemon" | "/api/prefs" | "/api/request" | "/api/approvals" | "/api/undo" | "/api/kill-switch" | "/api/eval" | "/api/diagnostics"
-                | "/api/skills/trusted" | "/api/skills/install" | "/api/skills/remove" | "/api/skills/zip" | "/api/skills/open" | "/api/skills/check"
-                | "/api/about/open" | "/api/update/check" | "/api/update/install"));
+                | "/api/models/delete" | "/api/models/open" | "/api/models/unload" | "/api/models/prune-blobs"
+                | "/api/mcp/open" | "/api/mcp/remove"
+                | "/api/skills/trusted" | "/api/skills/install" | "/api/skills/remove" | "/api/skills/delete" | "/api/skills/zip" | "/api/skills/open" | "/api/skills/open-repo" | "/api/skills/check"
+                | "/api/about/open" | "/api/update/check" | "/api/update/install" | "/api/uninstall"));
     if !api {
         return http::respond(conn, "404 Not Found", &[], b"");
     }
@@ -139,13 +141,62 @@ fn serve(conn: &TcpStream, port: u16, token: &str) -> io::Result<()> {
             "poll_seconds": body["poll_seconds"], "flush_seconds": body["flush_seconds"]}).to_string(), 12_000),
         "/api/unlink" => daemon(r#"{"op":"unlink"}"#.into(), 5000),
         "/api/item" => crate::setup::toggle_item(&crate::setup::home(), &body).map_err(|e| ("400 Bad Request", e)),
+        "/api/mcp/open" => crate::setup::resolve_mcp_source(&crate::setup::home(), &body)
+            .map(|path| {
+                reveal(&path);
+                json!({"ok": true, "path": path})
+            })
+            .map_err(|e| ("404 Not Found", e)),
+        "/api/mcp/remove" => crate::setup::remove_mcp_item(&crate::setup::home(), &body).map_err(|e| ("400 Bad Request", e)),
+        "/api/models" => {
+            let extra = daemon_prompt_dirs();
+            let inv = crate::models::scan_with_prompt_dirs(&crate::setup::home(), &extra);
+            serde_json::to_value(inv).map_err(|e| ("500 Internal Server Error", e.to_string()))
+        }
+        "/api/models/delete" => {
+            let id = body["id"].as_str().unwrap_or_default();
+            crate::models::delete_model(&crate::setup::home(), id)
+                .map(|res| {
+                    let _ = daemon(r#"{"op":"rescan"}"#.into(), 3000);
+                    res
+                })
+                .map_err(|e| ("400 Bad Request", e))
+        }
+        "/api/models/open" => {
+            let extra = daemon_prompt_dirs();
+            crate::models::resolve_reveal_path(&crate::setup::home(), body["id"].as_str(), body["runtime"].as_str(), &extra)
+                .map(|path| {
+                    reveal(&path);
+                    json!({"ok": true, "path": path})
+                })
+                .map_err(|e| ("404 Not Found", e))
+        }
+        "/api/models/unload" => {
+            let id = body["id"].as_str().unwrap_or_default();
+            crate::models::unload_model(&crate::setup::home(), id)
+                .map(|res| {
+                    let _ = daemon(r#"{"op":"rescan"}"#.into(), 3000);
+                    res
+                })
+                .map_err(|e| ("400 Bad Request", e))
+        }
+        "/api/models/prune-blobs" => crate::models::prune_orphan_blobs(&crate::setup::home())
+            .map(|res| {
+                let _ = daemon(r#"{"op":"rescan"}"#.into(), 3000);
+                res
+            })
+            .map_err(|e| ("500 Internal Server Error", e)),
         "/api/skills/trusted" => Ok(trusted_index(body["refresh"] == true)),
         "/api/skills/install" | "/api/skills/remove" => source_skill(req.path == "/api/skills/install", &body),
+        "/api/skills/delete" => delete_skill(&body),
+        "/api/skills/open-repo" => open_skill_repo(&body),
         "/api/skills/zip" | "/api/skills/open" | "/api/skills/check" => skill_file(&req.path, &body),
         "/api/about" => Ok(crate::update::about_info()),
         "/api/about/open" => crate::update::open_allowed_link(&body),
         "/api/update/check" => crate::update::check_latest(),
         "/api/update/install" => crate::update::download_and_install(&body),
+        "/api/uninstall/preview" => Ok(crate::uninstall::preview(&crate::setup::home())),
+        "/api/uninstall" => run_uninstall(&body),
         // Hooks live in this user's own agent configuration, so this process (the user) writes them, not the daemon.
         _ => {
             // One agent, or (`all`) every installed agent whose hook tame writes by itself, as `tame setup` does.
@@ -158,6 +209,173 @@ fn serve(conn: &TcpStream, port: u16, token: &str) -> io::Result<()> {
     match answer {
         Ok(v) => http::json(conn, "200 OK", &v),
         Err((status, e)) => http::json(conn, status, &json!({"error": e})),
+    }
+}
+
+fn daemon_prompt_dirs() -> Vec<PathBuf> {
+    daemon(STATUS.into(), 1000)
+        .ok()
+        .and_then(|s| s["prompt_check"]["dir"].as_str().map(PathBuf::from))
+        .into_iter()
+        .collect()
+}
+
+fn delete_skill(body: &Value) -> Result<Value, (&'static str, String)> {
+    let path = body["path"].as_str().unwrap_or_default();
+    let status = daemon(STATUS.into(), 3000)?;
+    let agents = status["agents"].as_array().map_or(&[][..], Vec::as_slice);
+    let res = delete_skill_in(&crate::setup::home(), agents, path)?;
+    let _ = daemon(r#"{"op":"rescan"}"#.into(), 3000);
+    Ok(res)
+}
+
+fn delete_skill_in(home: &Path, inventory: &[Value], path: &str) -> Result<Value, (&'static str, String)> {
+    if !crate::agents::lists_skill(inventory, path) {
+        return Err(("404 Not Found", format!("{path} is not a skill on this workstation")));
+    }
+    let item = inventory
+        .iter()
+        .filter_map(|a| a["skill_items"].as_array())
+        .flatten()
+        .find(|s| s["path"] == path)
+        .ok_or(("404 Not Found", format!("{path} is not a skill on this workstation")))?;
+    let scope = item["scope"].as_str().unwrap_or_default();
+    if scope != "user" {
+        return Err(("409 Conflict", format!("only user-installed skills can be deleted here (scope is {scope:?})")));
+    }
+    let home_canon = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let target = Path::new(path);
+    let meta = std::fs::symlink_metadata(target).map_err(|e| ("404 Not Found", format!("{path}: {e}")))?;
+    if meta.file_type().is_symlink() {
+        return Err(("409 Conflict", "refusing to delete a symbolic link skill".into()));
+    }
+    let canon = std::fs::canonicalize(target).map_err(|e| ("404 Not Found", format!("{path}: {e}")))?;
+    if !canon.starts_with(&home_canon) || canon == home_canon {
+        return Err(("403 Forbidden", "refusing to delete outside user home".into()));
+    }
+    if meta.is_dir() {
+        std::fs::remove_dir_all(&canon).map_err(|e| ("500 Internal Server Error", format!("cannot delete skill: {e}")))?;
+    } else {
+        std::fs::remove_file(&canon).map_err(|e| ("500 Internal Server Error", format!("cannot delete skill: {e}")))?;
+    }
+    Ok(json!({"ok": true, "deleted": item["name"], "path": path}))
+}
+
+fn open_skill_repo(body: &Value) -> Result<Value, (&'static str, String)> {
+    let path = body["path"].as_str().unwrap_or_default();
+    let requested = body["url"].as_str().unwrap_or_default();
+    let status = daemon(STATUS.into(), 3000)?;
+    let agents = status["agents"].as_array().map_or(&[][..], Vec::as_slice);
+    let url = resolve_skill_repo_url(agents, path, requested)?;
+    open_external(&url);
+    Ok(json!({"ok": true, "url": url}))
+}
+
+fn is_safe_https_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty()
+        || url.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '`' | '$' | '<' | '>'))
+    {
+        return false;
+    }
+    let host = rest.split('/').next().unwrap_or_default();
+    !host.is_empty() && !host.contains('@') && host.contains('.')
+}
+
+fn extract_https_urls(text: &str) -> Vec<String> {
+    text.match_indices("https://")
+        .filter_map(|(i, _)| {
+            let token = text[i..]
+                .split(|c: char| c.is_whitespace() || matches!(c, ',' | ')' | '>' | '"' | '\'' | '`'))
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches(['.', ';', ':']);
+            is_safe_https_url(token).then(|| token.to_string())
+        })
+        .collect()
+}
+
+fn parse_uninstall_request(body: &Value) -> Result<crate::uninstall::UninstallOptions, (&'static str, String)> {
+    if body["confirm"].as_str() != Some("UNINSTALL") {
+        return Err(("400 Bad Request", "type UNINSTALL to confirm complete uninstall".into()));
+    }
+    let remove_app = body["remove_app"].as_bool().unwrap_or(true);
+    Ok(crate::uninstall::UninstallOptions {
+        remove_data: body["remove_data"].as_bool().unwrap_or(true),
+        remove_app,
+        restore_disabled: body["restore_disabled"].as_bool().unwrap_or(true),
+        keep_hooks: body["keep_hooks"].as_bool().unwrap_or(false),
+        dry_run: false,
+        exit_after: remove_app && body["exit_app"].as_bool().unwrap_or(false),
+    })
+}
+
+fn run_uninstall(body: &Value) -> Result<Value, (&'static str, String)> {
+    let opts = parse_uninstall_request(body)?;
+    let res = crate::uninstall::execute(&crate::setup::home(), &opts);
+    if res["exit_scheduled"] == true {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            std::process::exit(0);
+        });
+    }
+    Ok(res)
+}
+
+fn resolve_skill_repo_url(inventory: &[Value], path: &str, requested_url: &str) -> Result<String, (&'static str, String)> {
+    let requested = requested_url.trim();
+    if !is_safe_https_url(requested) {
+        return Err(("400 Bad Request", "only safe https:// repository URLs may be opened".into()));
+    }
+    if !crate::agents::lists_skill(inventory, path) {
+        return Err(("404 Not Found", format!("{path} is not a skill on this workstation")));
+    }
+    let item = inventory
+        .iter()
+        .filter_map(|a| a["skill_items"].as_array())
+        .flatten()
+        .find(|s| s["path"] == path)
+        .ok_or(("404 Not Found", format!("{path} is not a skill on this workstation")))?;
+
+    let mut allowed: Vec<String> = Vec::new();
+    for row in item["about"].as_array().into_iter().flatten() {
+        let label = row["label"].as_str().unwrap_or_default();
+        if matches!(label, "Repository" | "Git" | "Website" | "Mentions" | "Based on")
+            && let Some(val) = row["value"].as_str()
+        {
+            allowed.extend(extract_https_urls(val));
+        }
+    }
+    if let Some(repo) = item["origin"]["repo"].as_str()
+        && !repo.is_empty()
+        && repo.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+        && repo.matches('/').count() == 1
+        && !repo.contains("..")
+    {
+        let base = format!("https://github.com/{repo}");
+        if is_safe_https_url(&base) {
+            allowed.push(base.clone());
+        }
+        if let (Some(commit), Some(rel)) = (item["origin"]["commit"].as_str(), item["origin"]["path"].as_str())
+            && commit.len() == 40
+            && commit.bytes().all(|b| b.is_ascii_hexdigit())
+            && !rel.is_empty()
+            && !rel.contains("..")
+            && rel.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+        {
+            let tree = format!("{base}/tree/{commit}/{rel}");
+            if is_safe_https_url(&tree) {
+                allowed.push(tree);
+            }
+        }
+    }
+
+    if allowed.iter().any(|u| u == requested) {
+        Ok(requested.to_string())
+    } else {
+        Err(("403 Forbidden", format!("URL is not listed in {path}'s provenance")))
     }
 }
 
@@ -509,5 +727,105 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         assert!(find_exported(&newest.to_string_lossy()).is_none(), "deleted file should not match");
+    }
+
+    #[test]
+    fn delete_skill_only_deletes_listed_user_skills_inside_home() {
+        let home = std::env::temp_dir().join(format!("tame-ui-skill-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let user_skill = home.join(".claude/skills/my-skill");
+        let plugin_skill = home.join(".gemini/config/plugins/p/skills/plug");
+        std::fs::create_dir_all(&user_skill).unwrap();
+        std::fs::write(user_skill.join("SKILL.md"), "hi").unwrap();
+        std::fs::create_dir_all(&plugin_skill).unwrap();
+        std::fs::write(plugin_skill.join("SKILL.md"), "hi").unwrap();
+
+        let inv = vec![json!({
+            "agent": "claude-code",
+            "skill_items": [
+                {"name": "my-skill", "path": user_skill.display().to_string(), "scope": "user"},
+                {"name": "plug", "path": plugin_skill.display().to_string(), "scope": "plugin:p"},
+                {"name": "core", "path": "/tmp/builtin-core", "scope": "builtin"}
+            ]
+        })];
+
+        assert!(delete_skill_in(&home, &inv, "/etc/passwd").is_err());
+        assert!(delete_skill_in(&home, &inv, &plugin_skill.display().to_string()).is_err());
+        assert!(delete_skill_in(&home, &inv, "/tmp/builtin-core").is_err());
+
+        let res = delete_skill_in(&home, &inv, &user_skill.display().to_string()).unwrap();
+        assert_eq!(res["ok"], true);
+        assert!(!user_skill.exists());
+        assert!(plugin_skill.exists());
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn resolve_skill_repo_url_allows_only_listed_safe_https_urls() {
+        let inv = vec![
+            json!({
+                "agent": "antigravity",
+                "skill_items": [{
+                    "name": "a11y-debugging",
+                    "path": "/Users/test/.gemini/config/plugins/chrome-devtools-plugin/skills/a11y-debugging",
+                    "about": [
+                        {"label": "Repository", "value": "https://github.com/ChromeDevTools/chrome-devtools-mcp", "from": "plugin.json"},
+                        {"label": "Git", "value": "https://github.com/example/repo.git at deadbeef", "from": "git checkout"}
+                    ],
+                    "origin": {"repo": "ChromeDevTools/chrome-devtools-mcp", "commit": "0123456789abcdef0123456789abcdef01234567", "path": "skills/a11y"}
+                }]
+            }),
+            json!({
+                "agent": "claude-code",
+                "skill_items": [{
+                    "name": "other",
+                    "path": "/Users/test/.claude/skills/other",
+                    "about": [
+                        {"label": "Repository", "value": "https://github.com/other/repo", "from": "SKILL.md"}
+                    ]
+                }]
+            }),
+        ];
+        let skill_path = "/Users/test/.gemini/config/plugins/chrome-devtools-plugin/skills/a11y-debugging";
+        assert_eq!(
+            resolve_skill_repo_url(&inv, skill_path, "https://github.com/ChromeDevTools/chrome-devtools-mcp").unwrap(),
+            "https://github.com/ChromeDevTools/chrome-devtools-mcp"
+        );
+        assert_eq!(
+            resolve_skill_repo_url(&inv, skill_path, "https://github.com/example/repo.git").unwrap(),
+            "https://github.com/example/repo.git"
+        );
+        assert_eq!(
+            resolve_skill_repo_url(&inv, skill_path, "https://github.com/ChromeDevTools/chrome-devtools-mcp/tree/0123456789abcdef0123456789abcdef01234567/skills/a11y").unwrap(),
+            "https://github.com/ChromeDevTools/chrome-devtools-mcp/tree/0123456789abcdef0123456789abcdef01234567/skills/a11y"
+        );
+        // Rejects unlisted URL, another skill's URL, and non-https schemes
+        assert!(resolve_skill_repo_url(&inv, skill_path, "https://github.com/other/repo").is_err());
+        assert!(resolve_skill_repo_url(&inv, skill_path, "https://evil.example/phish").is_err());
+        assert!(resolve_skill_repo_url(&inv, skill_path, "http://github.com/ChromeDevTools/chrome-devtools-mcp").is_err());
+        assert!(resolve_skill_repo_url(&inv, skill_path, "javascript:alert(1)").is_err());
+        assert!(resolve_skill_repo_url(&inv, skill_path, "file:///etc/passwd").is_err());
+        assert!(resolve_skill_repo_url(&inv, "/etc/passwd", "https://github.com/ChromeDevTools/chrome-devtools-mcp").is_err());
+    }
+
+    #[test]
+    fn parse_uninstall_request_requires_explicit_confirmation() {
+        assert!(parse_uninstall_request(&json!({})).is_err());
+        assert!(parse_uninstall_request(&json!({"confirm": "yes"})).is_err());
+        let opts = parse_uninstall_request(&json!({
+            "confirm": "UNINSTALL",
+            "remove_data": true,
+            "remove_app": true,
+            "restore_disabled": false,
+            "keep_hooks": true,
+            "exit_app": true,
+        }))
+        .unwrap();
+        assert!(opts.remove_data);
+        assert!(opts.remove_app);
+        assert!(!opts.restore_disabled);
+        assert!(opts.keep_hooks);
+        assert!(opts.exit_after);
     }
 }

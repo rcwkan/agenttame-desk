@@ -5,8 +5,13 @@
 // `tame ui` address in the same tab takes effect immediately, and switching views keeps the token.
 const hashParams = () => new URLSearchParams(location.hash.slice(1));
 const token = () => hashParams().get('t') || '';
-const VIEWS = ['overview', 'logs', 'reports', 'settings'];
+const VIEWS = ['overview', 'manage', 'logs', 'reports', 'settings'];
 const currentView = () => (VIEWS.includes(hashParams().get('view')) ? hashParams().get('view') : 'overview');
+const MANAGE_TABS = ['models', 'mcp', 'skills'];
+const currentManageTab = () => {
+  const t = hashParams().get('tab');
+  return MANAGE_TABS.includes(t) ? t : 'models';
+};
 const SETTINGS_TABS = ['enforce', 'link', 'agents', 'skills-mcp', 'rulesets', 'service', 'advanced', 'app', 'about', 'all'];
 const currentSettingsTab = () => {
   const t = hashParams().get('tab');
@@ -23,6 +28,13 @@ function viewHref(view, tab) {
       if (tab !== undefined) {
         if (tab === 'enforce') p.delete('tab');
         else p.set('tab', tab);
+      }
+    } else if (view === 'manage') {
+      if (tab !== undefined) {
+        if (tab === 'models') p.delete('tab');
+        else p.set('tab', tab);
+      } else if (!MANAGE_TABS.includes(p.get('tab'))) {
+        p.delete('tab');
       }
     } else {
       p.delete('tab');
@@ -59,6 +71,21 @@ let updateChecking = false;
 let updateError = '';
 let updateInstalling = false;
 let updateInstallResult = null;
+// Local models storage inventory (`/api/models`), loaded when Manage AI opens or on rescan.
+let modelsInv = null;
+let modelsAt = 0;
+let modelsLoading = false;
+let modelsError = '';
+let modelsChartTable = false;
+const modelsFilter = { runtime: '', format: '', q: '', sortBy: 'size_bytes', sortDir: 'desc' };
+const modelsSelected = new Set();
+// Complete uninstaller preview/state (`/api/uninstall/preview` & `/api/uninstall`), loaded under Settings -> Service.
+let uninstallPreview = null;
+let uninstallLoading = false;
+let uninstallError = '';
+let uninstallResult = null;
+let uninstalledDone = false;
+const uninstallOpts = { disconnect_hooks: true, restore_disabled: true, remove_data: true, remove_app: true };
 
 /** Whether the organization manages a setting on this linked device (`key` as in Settings::with_managed). */
 const managed = (key) => (status?.managed || []).includes(key);
@@ -103,6 +130,7 @@ async function get(path) {
 
 let statusSeq = 0;
 async function refresh() {
+  if (uninstalledDone) return;
   const seq = ++statusSeq;
   const svc = get('/api/service').catch(() => null);
   try {
@@ -119,6 +147,7 @@ async function refresh() {
   if (seq !== statusSeq) return;
   if (currentView() === 'reports' && !failure && Date.now() - reportAt > 30e3) loadReport();
   if (currentView() === 'logs' && !failure && Date.now() - logsAt > 10e3) loadLogs();
+  if (currentView() === 'manage' && !modelsLoading && Date.now() - modelsAt > 60e3) loadModels();
   render();
 }
 
@@ -126,7 +155,7 @@ async function refresh() {
 function schedule() {
   clearTimeout(timer);
   $('#refresh-now').hidden = prefs.refresh !== 0;
-  if (prefs.refresh) timer = setTimeout(async () => { await refresh(); schedule(); }, prefs.refresh * 1000);
+  if (prefs.refresh && !uninstalledDone) timer = setTimeout(async () => { await refresh(); schedule(); }, prefs.refresh * 1000);
 }
 
 function render() {
@@ -140,7 +169,10 @@ function render() {
   renderAgents();
   renderLink();
   renderSettings();
-  renderSkillsMcp();
+  renderManageKpis();
+  renderModels();
+  renderManageMcp();
+  renderManageSkills();
   renderRulesets();
   renderProtects();
   renderExceptions();
@@ -160,11 +192,14 @@ function render() {
 let settingsViews = null;
 
 function routeSettings() {
+  const activeTab = currentSettingsTab();
+  if ((activeTab === 'service' || activeTab === 'all') && !uninstallLoading && !uninstallPreview && !uninstalledDone) {
+    loadUninstallPreview();
+  }
   if (settingsViews) {
-    settingsViews.sync(currentSettingsTab());
+    settingsViews.sync(activeTab);
     return;
   }
-  const activeTab = currentSettingsTab();
   for (const btn of document.querySelectorAll('#settings-subtabs button')) {
     const isSelected = btn.dataset.tab === activeTab;
     btn.setAttribute('aria-selected', String(isSelected));
@@ -176,13 +211,35 @@ function routeSettings() {
   }
 }
 
+function routeManage() {
+  const activeTab = currentManageTab();
+  for (const btn of document.querySelectorAll('#manage-subtabs button[data-tab]')) {
+    const isSelected = btn.dataset.tab === activeTab;
+    btn.setAttribute('aria-selected', String(isSelected));
+    btn.classList.toggle('active', isSelected);
+  }
+  for (const panel of document.querySelectorAll('.manage-panel')) {
+    panel.hidden = panel.id !== `manage-panel-${activeTab}`;
+  }
+  if (activeTab === 'models' && !modelsLoading && (!modelsInv || Date.now() - modelsAt > 60e3)) {
+    loadModels();
+  }
+  if (activeTab === 'skills') {
+    renderTrustedSkills();
+  }
+}
+
 function route() {
   const view = currentView();
   for (const a of document.querySelectorAll('.tabs a')) {
     a.setAttribute('href', viewHref(a.dataset.view));
     if (a.dataset.view === view) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
+  for (const a of document.querySelectorAll('a[data-jump-view]')) {
+    a.setAttribute('href', viewHref(a.dataset.jumpView, a.dataset.jumpTab));
+  }
   for (const v of VIEWS) $(`#view-${v}`).hidden = v !== view;
+  if (view === 'manage') routeManage();
   if (view === 'settings') routeSettings();
   if (view === 'reports' && status && Date.now() - reportAt > 30e3) loadReport();
   if (view === 'logs' && status && Date.now() - logsAt > 10e3) loadLogs();
@@ -1134,8 +1191,10 @@ function itemPolicyChoice(agentId, kind, name) {
   const applies = entry && (!Array.isArray(entry.agents) || !entry.agents.length || entry.agents.includes(agentId));
   if (inArr(spec[blkKey])) return 'agent:blocked';
   if (applies && entry.status === 'blocked') return 'global:blocked';
+  if (kind === 'mcp' && inArr(spec.mcp_ask)) return 'agent:ask';
   if (kind === 'skill' && inArr(spec.skills_monitored)) return 'agent:monitored';
   if (inArr(spec[appKey])) return 'agent:approved';
+  if (kind === 'mcp' && applies && entry.status === 'ask') return 'global:ask';
   if (kind === 'skill' && applies && entry.status === 'monitored') return 'global:monitored';
   if (applies && entry.status !== 'blocked') return 'global:approved';
   return '';
@@ -1146,7 +1205,11 @@ function saveItemPolicy(agentId, kind, name, choice, where) {
     const appKey = kind === 'mcp' ? 'mcp_approved' : 'skills_approved';
     const blkKey = kind === 'mcp' ? 'mcp_blocked' : 'skills_blocked';
     const regKey = kind === 'mcp' ? 'mcp_registry' : 'skills_registry';
-    const ownKeys = { approved: appKey, blocked: blkKey, ...(kind === 'skill' ? { monitored: 'skills_monitored' } : {}) };
+    const ownKeys = {
+      approved: appKey,
+      blocked: blkKey,
+      ...(kind === 'mcp' ? { ask: 'mcp_ask' } : { monitored: 'skills_monitored' }),
+    };
     const [scope, what] = choice.split(':');
     const dropFromAgent = (id) => {
       for (const k of Object.values(ownKeys)) {
@@ -1208,10 +1271,10 @@ function itemPolicySelect(agentId, kind, name, editable, where) {
   }, [
     ['', kind === 'mcp' ? 'Unapproved' : 'Unreviewed'],
     ['agent:approved', 'Approved (this AI)'],
-    ...(kind === 'skill' ? [['agent:monitored', 'Monitored (this AI)']] : []),
+    ...(kind === 'mcp' ? [['agent:ask', 'Ask every time (this AI)']] : [['agent:monitored', 'Monitored (this AI)']]),
     ['agent:blocked', 'Blocked (this AI)'],
     ['global:approved', 'Approved (all AIs)'],
-    ...(kind === 'skill' ? [['global:monitored', 'Monitored (all AIs)']] : []),
+    ...(kind === 'mcp' ? [['global:ask', 'Ask every time (all AIs)']] : [['global:monitored', 'Monitored (all AIs)']]),
     ['global:blocked', 'Blocked (all AIs)'],
   ].map(([v, t]) => el('option', { value: v }, t)));
   s.value = choice;
@@ -1263,7 +1326,12 @@ function collectManagedItems(kind, filterAgent) {
   for (const id of agents) {
     const spec = s.catalog?.[id];
     if (!spec) continue;
-    for (const [arrKey, st] of [[blkKey, 'blocked'], ...(kind === 'skill' ? [['skills_monitored', 'monitored']] : []), [appKey, 'approved']]) {
+    const keys = [
+      [blkKey, 'blocked'],
+      ...(kind === 'mcp' ? [['mcp_ask', 'ask']] : [['skills_monitored', 'monitored']]),
+      [appKey, 'approved'],
+    ];
+    for (const [arrKey, st] of keys) {
       for (const name of spec[arrKey] || []) {
         if (seen.has(`${id}:${name}`)) continue;
         seen.add(`${id}:${name}`);
@@ -1285,7 +1353,8 @@ function collectManagedItems(kind, filterAgent) {
     || x.agentLabel.localeCompare(y.agentLabel));
 }
 
-const skillsMcpFilter = { agent: '', kind: 'all', status: '', scope: 'all', q: '', view: 'card' };
+const mcpFilter = { agent: '', status: '', transport: '', q: '', view: 'card' };
+const skillsFilter = { agent: '', status: '', scope: 'all', q: '', view: 'card' };
 
 function buildItemAddToolbar(kind, where, fixedAgent) {
   const input = el('input', {
@@ -1294,8 +1363,11 @@ function buildItemAddToolbar(kind, where, fixedAgent) {
     'aria-label': kind === 'mcp' ? 'MCP server name' : 'Skill name',
   });
   const target = fixedAgent ? null : el('select', { class: 'input', 'aria-label': 'Target AI' });
+  const decisions = kind === 'mcp'
+    ? [['approved', 'Approve'], ['ask', 'Ask every time'], ['blocked', 'Block']]
+    : [['approved', 'Approve'], ['monitored', 'Monitor'], ['blocked', 'Block']];
   const action = el('select', { class: 'input', 'aria-label': 'Policy decision' },
-    [['approved', 'Approve'], ['blocked', 'Block']].map(([v, t]) => el('option', { value: v }, t)));
+    decisions.map(([v, t]) => el('option', { value: v }, t)));
   const submit = el('button', { class: 'btn', type: 'submit' }, 'Add rule');
   const form = el('form', {
     class: 'toolbar',
@@ -1315,8 +1387,96 @@ function buildItemAddToolbar(kind, where, fixedAgent) {
   return { form, target, fields: [input, target, action, submit].filter(Boolean) };
 }
 
-const mcpAddForm = buildItemAddToolbar('mcp', '#skills-mcp-msg', null);
-const skillAddForm = buildItemAddToolbar('skill', '#skills-mcp-msg', null);
+const mcpAddForm = buildItemAddToolbar('mcp', '#mcp-msg', null);
+const skillAddForm = buildItemAddToolbar('skill', '#skills-msg', null);
+
+/** Native accessible modal confirmation for destructive or external-navigation actions. */
+function confirmActionModal({ title, body, detail = '', warning = '', warningTone = 'warning', confirmLabel = 'Delete', confirmClass = 'btn danger-solid', cancelLabel = 'Cancel', requireText = '' }) {
+  const dlg = $('#manage-confirm-dialog');
+  if (!dlg) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onClose = () => {
+      const ok = dlg.returnValue === 'confirm';
+      dlg.returnValue = '';
+      resolve(ok);
+    };
+    dlg.addEventListener('close', onClose, { once: true });
+    const confirmBtn = el('button', {
+      class: confirmClass, value: 'confirm', type: 'submit', disabled: Boolean(requireText),
+    }, confirmLabel);
+    let confirmField = null;
+    if (requireText) {
+      const inputId = 'confirm-required-input';
+      const input = el('input', {
+        id: inputId,
+        class: 'input uninstall-confirm-input',
+        type: 'text',
+        autocomplete: 'off',
+        spellcheck: 'false',
+        placeholder: requireText,
+        oninput: (e) => { confirmBtn.disabled = e.target.value.trim() !== requireText; },
+      });
+      confirmField = el('div', { class: 'uninstall-confirm-field' },
+        el('label', { for: inputId }, 'Type ', el('span', { class: 'mono' }, requireText), ' to confirm'),
+        input);
+    }
+    fill(dlg,
+      el('h1', { id: 'manage-confirm-title' }, title),
+      warning ? el('div', { class: `dialog-warning${warningTone === 'critical' ? ' critical' : ''}` },
+        statusIcon(warningTone, '!'),
+        el('span', {}, warning)) : null,
+      el('p', {}, body),
+      detail ? el('p', { class: 'mono small muted' }, detail) : null,
+      confirmField,
+      el('form', { method: 'dialog', class: 'dialog-actions' },
+        el('button', { class: 'btn', value: 'cancel', type: 'submit', autofocus: true }, cancelLabel),
+        confirmBtn));
+    dlg.showModal();
+  });
+}
+
+function extractHttpsUrl(text) {
+  const s = String(text || '');
+  const idx = s.indexOf('https://');
+  if (idx < 0) return '';
+  const token = s.slice(idx).split(/[\s,)>'"`]/)[0].replace(/[.;:]+$/, '');
+  const rest = token.slice('https://'.length);
+  if (!rest || /[\s"'`$<>\x00-\x1f]/.test(token)) return '';
+  const host = rest.split('/')[0];
+  if (!host || host.includes('@') || !host.includes('.')) return '';
+  return token;
+}
+
+function primarySkillRepoUrl(item) {
+  for (const r of item.about || []) {
+    if (['Repository', 'Git'].includes(r.label)) {
+      const url = extractHttpsUrl(r.value);
+      if (url) return { url, from: r.from || r.label };
+    }
+  }
+  const link = sourceLink(item.origin);
+  return link ? { url: link, from: 'trusted catalog' } : null;
+}
+
+async function confirmOpenExternalRepo(item, url, fromLabel, where) {
+  const flagged = (item.poisoning || []).length > 0 || item.status === 'blocked';
+  const ok = await confirmActionModal({
+    title: 'Open external repository?',
+    warningTone: flagged ? 'critical' : 'warning',
+    warning: flagged
+      ? `Warning: this skill is ${item.status === 'blocked' ? 'blocked by policy' : 'flagged by the skill scanner'}. The link below was written by the skill author (${fromLabel || 'metadata'}) and has not been verified by AgentTame.`
+      : `External link warning: this repository URL comes from the skill's own metadata (${fromLabel || 'metadata'}) and is not verified by AgentTame. Verify the domain before opening or downloading code.`,
+    body: `Open this URL in your default browser for skill “${item.name}”?`,
+    detail: url,
+    confirmLabel: 'Open in Browser',
+    confirmClass: flagged ? 'btn danger-solid' : 'btn primary',
+  });
+  if (!ok) return;
+  await act(async () => {
+    const res = await post('/api/skills/open-repo', { path: item.path, url });
+    return `Opened ${res.url} in your browser.`;
+  }, where);
+}
 
 function renderItemRows(items, kind, editable, where, showAgent, viewMode = 'list') {
   const empty = kind === 'mcp'
@@ -1324,6 +1484,87 @@ function renderItemRows(items, kind, editable, where, showAgent, viewMode = 'lis
     : emptyState('No skills match', 'Add a rule above, install skills in an AI\'s skills directory, or clear the filters.');
   if (!items.length) return empty;
   const mode = viewMode === true ? 'list' : viewMode === false ? 'table' : (viewMode || 'list');
+
+  const itemActions = (item) => {
+    if (item.scope === 'policy') return null;
+    const btns = [];
+    if (kind === 'mcp') {
+      if (item.source && item.agent) {
+        btns.push(el('button', {
+          class: 'btn sm', type: 'button',
+          onclick: () => act(async () => {
+            await post('/api/mcp/open', { agent: item.agent, source: item.source });
+            return `Opened ${item.source} in your file manager.`;
+          }, where),
+        }, iconSvg(ICONS.folder, 13), revealLabel));
+      }
+      if (item.toggleable && item.agent) {
+        btns.push(el('button', {
+          class: 'btn sm danger', type: 'button',
+          onclick: async () => {
+            const ok = await confirmActionModal({
+              title: `Remove MCP server “${item.name}”?`,
+              body: `This removes ${item.name} from ${item.agentLabel || agentName(item.agent)}'s local configuration. A .tame-backup copy is kept beside the config file.`,
+              detail: item.source || '',
+              confirmLabel: 'Remove MCP server',
+            });
+            if (!ok) return;
+            await act(async () => {
+              await post('/api/mcp/remove', { agent: item.agent, name: item.name, source: item.source });
+              setTimeout(refresh, 350);
+              return `Removed ${item.name} from ${item.source}.`;
+            }, where);
+          },
+        }, iconSvg(ICONS.trash, 13), 'Remove'));
+      }
+    } else if (kind === 'skill') {
+      if (item.path) {
+        btns.push(el('button', {
+          class: 'btn sm', type: 'button',
+          onclick: () => act(async () => {
+            await post('/api/skills/open', { path: item.path });
+            return `Shown ${item.name} in your file manager.`;
+          }, where),
+        }, iconSvg(ICONS.folder, 13), revealLabel));
+        btns.push(el('button', {
+          class: 'btn sm', type: 'button',
+          onclick: () => act(async () => {
+            const r = await post('/api/skills/zip', { path: item.path });
+            return `Saved ${fmt.int(r.files)} files to ${r.path}.`;
+          }, where),
+        }, 'Download .zip'));
+        const repoInfo = primarySkillRepoUrl(item);
+        if (repoInfo) {
+          btns.push(el('button', {
+            class: 'btn sm', type: 'button',
+            title: `External URL from ${repoInfo.from}: asks for confirmation first`,
+            onclick: () => confirmOpenExternalRepo(item, repoInfo.url, repoInfo.from, where),
+          }, iconSvg(ICONS.external, 13), 'Open Repository'));
+        }
+      }
+      if (item.scope === 'user' && item.path) {
+        btns.push(el('button', {
+          class: 'btn sm danger', type: 'button',
+          onclick: async () => {
+            const ok = await confirmActionModal({
+              title: `Delete skill “${item.name}”?`,
+              body: `Permanently deletes this user-installed skill folder from ${item.agentLabel || agentName(item.agent)}.`,
+              detail: item.path,
+              confirmLabel: 'Delete skill',
+            });
+            if (!ok) return;
+            await act(async () => {
+              await post('/api/skills/delete', { path: item.path });
+              setTimeout(refresh, 350);
+              return `Deleted skill ${item.name}.`;
+            }, where);
+          },
+        }, iconSvg(ICONS.trash, 13), 'Delete'));
+      }
+    }
+    return btns.length ? el('div', { class: 'toolbar' }, btns) : null;
+  };
+
   const itemDetailBox = (item, hidden = true) => {
     const sum = kind === 'mcp' ? summarizeMcp(item) : summarizeSkill(item);
     return el('div', { class: 'item-details', hidden },
@@ -1331,11 +1572,25 @@ function renderItemRows(items, kind, editable, where, showAgent, viewMode = 'lis
       el('div', { class: 'item-detail-grid' },
         item.agentLabel ? el('div', { class: 'small' }, el('strong', {}, 'AI: '), item.agentLabel, item.user ? ` (user ${item.user})` : '') : null,
         item.target ? el('div', { class: 'item-source mono' }, 'Target: ', item.target) : null,
+        item.path ? el('div', { class: 'item-source mono' }, 'Path: ', item.path) : null,
         el('div', { class: 'item-source mono' }, 'Source: ', item.source || '—'),
         kind === 'mcp' && item.transport && item.transport !== 'policy' ? el('div', { class: 'small' }, el('strong', {}, 'Transport: '), item.transport) : null,
         kind === 'skill' && item.scope ? el('div', { class: 'small' }, el('strong', {}, 'Scope: '), item.scope) : null,
         item.has_scripts ? el('div', { class: 'small' }, el('strong', {}, 'Includes: '), el('span', { class: 'mono' }, 'scripts/')) : null,
-        (item.auto_approve || []).length ? el('div', { class: 'small' }, el('strong', {}, 'Auto-approve: '), item.auto_approve.join(', ')) : null));
+        (item.auto_approve || []).length ? el('div', { class: 'small' }, el('strong', {}, 'Auto-approve: '), item.auto_approve.join(', ')) : null,
+        ...(item.about || []).map((r) => {
+          const url = item.path && ['Repository', 'Git', 'Website'].includes(r.label) ? extractHttpsUrl(r.value) : '';
+          return el('div', { class: url ? 'small about-row-inline' : 'small' },
+            el('span', { class: 'about-val' }, el('strong', {}, `${r.label}: `), r.value, el('span', { class: 'muted' }, ` (${r.from})`)),
+            url ? el('button', {
+              class: 'btn sm', type: 'button',
+              title: `External link from ${r.from}: asks before opening`,
+              onclick: () => confirmOpenExternalRepo(item, url, r.from, where),
+            }, iconSvg(ICONS.external, 12), 'Open') : null);
+        })),
+      (item.poisoning || []).length ? signalList(item.poisoning) : null,
+      item.trust ? trustEvaluation(item.trust) : null,
+      itemActions(item));
   };
 
   const wireToggle = (container, trigger, details, cls) => {
@@ -1364,6 +1619,7 @@ function renderItemRows(items, kind, editable, where, showAgent, viewMode = 'lis
         el('div', { class: 'item-row-head' },
           el('span', { class: kind === 'mcp' ? 'rule-id mono' : 'rule-id' }, item.name),
           itemStatusPill(item.status),
+          itemTrustPill(item.trust),
           el('span', { class: 'spacer' }),
           el('span', { class: 'expand-chevron' }, iconSvg(ICONS.chevron, 13))),
         el('div', { class: 'small muted' }, (kind === 'mcp' ? summarizeMcp(item) : summarizeSkill(item)).headline),
@@ -1371,7 +1627,8 @@ function renderItemRows(items, kind, editable, where, showAgent, viewMode = 'lis
           showAgent && item.agentLabel ? el('span', { class: 'tag tag-class' }, item.agentLabel) : null,
           item.transport && item.transport !== 'policy' && kind === 'mcp' ? el('span', { class: 'tag' }, item.transport) : null,
           item.scope && kind === 'skill' ? el('span', { class: 'tag' }, item.scope) : null,
-          item.has_scripts ? el('span', { class: 'tag' }, 'scripts/') : null),
+          item.has_scripts ? el('span', { class: 'tag' }, 'scripts/') : null,
+          (item.poisoning || []).length ? el('span', { class: 'pill' }, statusIcon('critical', '!'), `${item.poisoning.length} signal${item.poisoning.length === 1 ? '' : 's'}`) : null),
         el('div', { class: 'item-row-controls' },
           item.scope === 'policy' ? el('span', { class: 'small muted' }, 'Not on disk') : itemSwitch(item.agent, kind, item, where),
           itemPolicySelect(item.agent || agentId, kind, item.name, editable, where)),
@@ -1389,9 +1646,11 @@ function renderItemRows(items, kind, editable, where, showAgent, viewMode = 'lis
         el('span', { class: 'expand-chevron' }, iconSvg(ICONS.chevron, 13)),
         el('span', { class: kind === 'mcp' ? 'rule-id mono' : 'rule-id' }, item.name),
         itemStatusPill(item.status),
+        itemTrustPill(item.trust),
         showAgent && item.agentLabel ? el('span', { class: 'tag tag-class' }, item.agentLabel) : null,
         item.transport && item.transport !== 'policy' && kind === 'mcp' ? el('span', { class: 'tag' }, item.transport) : null,
         item.scope && kind === 'skill' ? el('span', { class: 'tag' }, item.scope) : null,
+        (item.poisoning || []).length ? el('span', { class: 'pill' }, statusIcon('critical', '!'), 'Flagged') : null,
         el('span', { class: 'spacer' }),
         el('div', { class: 'item-row-controls' },
           item.scope === 'policy' ? el('span', { class: 'small muted' }, 'Not on disk') : itemSwitch(item.agent, kind, item, where),
@@ -1408,6 +1667,7 @@ function renderItemRows(items, kind, editable, where, showAgent, viewMode = 'lis
     kind === 'mcp' ? 'MCP server' : 'Skill',
     ...(showAgent ? ['AI'] : []),
     'Type',
+    'Trust',
     'Local',
     'Policy',
     'Status',
@@ -1431,6 +1691,7 @@ function renderItemRows(items, kind, editable, where, showAgent, viewMode = 'lis
         item.transport && item.transport !== 'policy' && kind === 'mcp' ? el('span', { class: 'tag' }, item.transport)
           : item.scope && kind === 'skill' ? el('span', { class: 'tag' }, item.scope)
             : el('span', { class: 'muted' }, '—')),
+      el('td', { class: 'nowrap' }, itemTrustPill(item.trust) || el('span', { class: 'muted' }, '—')),
       el('td', { class: 'keep-bright' }, item.scope === 'policy' ? el('span', { class: 'small muted' }, 'Not on disk') : itemSwitch(item.agent, kind, item, where)),
       el('td', { class: 'keep-bright' }, itemPolicySelect(item.agent || agentId, kind, item.name, editable, where)),
       el('td', {}, itemStatusPill(item.status)));
@@ -1443,20 +1704,647 @@ function renderItemRows(items, kind, editable, where, showAgent, viewMode = 'lis
       el('tbody', {}, rows)));
 }
 
-function filterItems(items) {
-  const q = skillsMcpFilter.q.trim().toLowerCase();
-  return items.filter((it) => {
-    if (skillsMcpFilter.agent && it.agent !== skillsMcpFilter.agent) return false;
-    if (skillsMcpFilter.status === 'disabled' && (it.enabled || it.scope === 'policy')) return false;
-    if (skillsMcpFilter.status && skillsMcpFilter.status !== 'disabled' && it.status !== skillsMcpFilter.status) return false;
-    if (skillsMcpFilter.scope === 'addon' && it.scope === 'builtin') return false;
-    if (skillsMcpFilter.scope === 'builtin' && it.scope !== 'builtin') return false;
-    if (q && !`${it.name} ${it.agentLabel} ${it.source} ${it.description || ''} ${it.scope || ''}`.toLowerCase().includes(q)) return false;
+// ---------------------------------------------------------------- Manage AI: Local models storage, MCP, Skills
+
+const RUNTIME_COLORS = ['var(--cat-1)', 'var(--cat-2)', 'var(--cat-3)', 'var(--cat-4)', 'var(--cat-5)', 'var(--indigo)'];
+const modelCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const MODEL_COLS = [
+  { id: 'name', label: 'Model', type: 'string', defaultDir: 'asc' },
+  { id: 'runtime_name', label: 'Tool / Runtime', type: 'string', defaultDir: 'asc' },
+  { id: 'format', label: 'Format', type: 'string', defaultDir: 'asc' },
+  { id: 'size_bytes', label: 'Storage', type: 'number', defaultDir: 'desc' },
+  { id: 'modified_ms', label: 'Updated', type: 'number', defaultDir: 'desc' },
+];
+
+async function loadModels() {
+  if (modelsLoading) return;
+  modelsLoading = true;
+  if (!modelsInv) renderModels(true);
+  try {
+    modelsInv = await get('/api/models');
+    modelsAt = Date.now();
+    modelsError = '';
+  } catch (e) {
+    modelsError = e.message || String(e);
+  } finally {
+    modelsLoading = false;
+  }
+  renderManageKpis();
+  renderModels(true);
+}
+
+function renderManageKpis() {
+  const kpis = $('#manage-kpis');
+  if (!kpis) return;
+  const inv = modelsInv;
+  const mcps = collectManagedItems('mcp', '');
+  const skills = collectManagedItems('skill', '').filter((it) => it.scope !== 'builtin');
+  const flaggedSkills = skills.filter((it) => (it.poisoning || []).length > 0).length;
+  const unapprovedMcp = mcps.filter((it) => it.status === 'unapproved' || it.status === 'blocked').length;
+
+  const cModels = $('#manage-count-models');
+  const cMcp = $('#manage-count-mcp');
+  const cSkills = $('#manage-count-skills');
+  if (cModels) cModels.textContent = inv ? fmt.int(inv.total_models) : '…';
+  if (cMcp) cMcp.textContent = fmt.int(mcps.length);
+  if (cSkills) cSkills.textContent = fmt.int(skills.length);
+
+  const orphanBytes = (inv?.runtimes || []).reduce((n, r) => n + (r.orphan_blob_bytes || 0), 0);
+  const runningModels = inv ? inv.running_count : 0;
+  fill(kpis,
+    tile('Local models storage', inv ? fmt.size(inv.total_bytes) : 'Scanning…',
+      inv ? `${fmt.int(inv.total_models)} models across ${fmt.int(inv.runtimes.length)} runtimes${orphanBytes ? ` · ${fmt.size(orphanBytes)} orphan blobs` : ''}` : 'Reading local model caches',
+      null, inv && orphanBytes ? 'warning' : 'info'),
+    tile('Models loaded now', inv ? fmt.int(runningModels) : '—',
+      runningModels ? 'Active in RAM/VRAM' : 'No models loaded in memory', null, runningModels ? 'good' : null),
+    tile('MCP servers', fmt.int(mcps.length),
+      unapprovedMcp ? `${fmt.int(unapprovedMcp)} unapproved or blocked` : 'All configured servers reviewed',
+      null, unapprovedMcp ? 'warning' : mcps.length ? 'good' : null),
+    tile('Add-on skills', fmt.int(skills.length),
+      flaggedSkills ? `${fmt.int(flaggedSkills)} flagged by skill scanner` : 'User & plugin skills across AIs',
+      null, flaggedSkills ? 'critical' : skills.length ? 'good' : null));
+}
+
+function sortedFilteredModels() {
+  const all = modelsInv?.models || [];
+  const q = modelsFilter.q.trim().toLowerCase();
+  const filtered = all.filter((m) => {
+    if (modelsFilter.runtime && m.runtime !== modelsFilter.runtime) return false;
+    if (modelsFilter.format === 'running' && !m.running) return false;
+    if (modelsFilter.format === 'warning' && m.security === 'safe') return false;
+    if (modelsFilter.format && !['running', 'warning'].includes(modelsFilter.format) && m.format !== modelsFilter.format) return false;
+    if (q && !`${m.name} ${m.runtime_name} ${m.display_path} ${m.format} ${m.quantization}`.toLowerCase().includes(q)) return false;
     return true;
+  });
+  const col = MODEL_COLS.find((c) => c.id === modelsFilter.sortBy) || MODEL_COLS[3];
+  const factor = modelsFilter.sortDir === 'asc' ? 1 : -1;
+  return filtered.sort((a, b) => {
+    const cmp = col.type === 'number'
+      ? (a[col.id] || 0) - (b[col.id] || 0)
+      : modelCollator.compare(a[col.id] || '', b[col.id] || '');
+    return cmp !== 0 ? factor * cmp : (b.size_bytes - a.size_bytes) || modelCollator.compare(a.name, b.name);
   });
 }
 
-function renderSkillsMcp(force = false) {
+async function copyTextFeedback(text, btn, msgSel) {
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+    await navigator.clipboard.writeText(text);
+    const orig = btn.textContent;
+    btn.textContent = 'Copied ✓';
+    setTimeout(() => { if (btn.isConnected) btn.textContent = orig; }, 1500);
+  } catch (e) {
+    if ($(msgSel)) $(msgSel).textContent = `Could not copy: ${e.message || e}`;
+  }
+}
+
+async function deleteSingleModel(m) {
+  const reclaim = m.unique_bytes < m.size_bytes
+    ? `${fmt.size(m.unique_bytes)} unique space will be freed (${fmt.size(m.size_bytes - m.unique_bytes)} shared with other Ollama models stays).`
+    : `${fmt.size(m.size_bytes)} will be freed on disk.`;
+  const ok = await confirmActionModal({
+    title: `Delete model “${m.name}”?`,
+    body: `Removes this ${m.runtime_name} model from disk. ${reclaim}`,
+    detail: m.display_path || m.path,
+    confirmLabel: 'Delete model',
+  });
+  if (!ok) return;
+  await act(async () => {
+    const res = await post('/api/models/delete', { id: m.id });
+    modelsSelected.delete(m.id);
+    await loadModels();
+    return `Deleted ${res.deleted} (${fmt.size(res.freed_bytes || m.unique_bytes)} freed).`;
+  }, '#models-msg');
+}
+
+function openModelDrawer(m) {
+  const where = '#model-drawer-msg';
+  const copyBtn = el('button', {
+    class: 'btn sm', type: 'button',
+    onclick: (e) => copyTextFeedback(m.path, e.currentTarget, where),
+  }, iconSvg(ICONS.copy, 13), 'Copy Path');
+  const openBtn = el('button', {
+    class: 'btn sm', type: 'button',
+    onclick: () => act(async () => {
+      await post('/api/models/open', { id: m.id });
+      return `Opened ${m.display_path} in your file manager.`;
+    }, where),
+  }, iconSvg(ICONS.folder, 13), revealLabel);
+  const unloadBtn = m.unloadable
+    ? el('button', {
+      class: 'btn sm', type: 'button',
+      onclick: () => act(async () => {
+        await post('/api/models/unload', { id: m.id });
+        await loadModels();
+        drawer.close();
+        return `Unloaded ${m.name} from memory.`;
+      }, where),
+    }, 'Unload from RAM/VRAM')
+    : null;
+  const delBtn = m.deletable
+    ? el('button', {
+      class: 'btn sm danger', type: 'button',
+      onclick: async () => {
+        drawer.close();
+        await deleteSingleModel(m);
+      },
+    }, iconSvg(ICONS.trash, 13), 'Delete Model')
+    : null;
+
+  const tone = m.security === 'critical' ? 'critical' : m.security === 'warning' ? 'warning' : m.running ? 'good' : 'info';
+  const headline = `${m.runtime_name} · ${m.format}${m.parameter_size ? ` · ${m.parameter_size}` : ''}${m.quantization ? ` · ${m.quantization}` : ''}`;
+  const detail = m.running
+    ? `Loaded in memory${m.vram_bytes ? ` (${fmt.size(m.vram_bytes)} VRAM)` : ''}.`
+    : m.deletable ? `Occupies ${fmt.size(m.size_bytes)} (${fmt.size(m.unique_bytes)} unique).` : 'Built-in AgentTame governance model (read-only).';
+
+  drawer.open(m.name,
+    summaryBox({ headline, detail, tone }),
+    el('p', { class: 'note', id: 'model-drawer-msg', role: 'status', 'aria-live': 'polite' }),
+    section('Storage & Location', kv([
+      ['Runtime / Tool', m.runtime_name],
+      ['Model path', el('span', { class: 'mono model-path' }, m.path)],
+      ['Storage folder', el('span', { class: 'mono model-path' }, m.store_path)],
+      ['Logical size', fmt.size(m.size_bytes)],
+      ['Reclaimable on delete', m.unique_bytes < m.size_bytes ? `${fmt.size(m.unique_bytes)} (shares blobs with other models)` : fmt.size(m.unique_bytes)],
+      ['Files / Layers', fmt.int(m.files)],
+      ['Modified', m.modified_ms ? fullTime(m.modified_ms) : '—'],
+    ])),
+    section('Metadata & Security', kv([
+      ['Format', m.format],
+      ['Parameters', m.parameter_size || null],
+      ['Quantization', m.quantization || null],
+      ['Family', m.family || null],
+      ['Loaded in memory', m.running ? (m.vram_bytes ? `Yes (${fmt.size(m.vram_bytes)} VRAM)` : 'Yes') : 'No'],
+      ['Format safety', m.security === 'warning'
+        ? el('span', { class: 'pill' }, statusIcon('warning', '!'), m.security_detail || 'Pickle weights present')
+        : el('span', { class: 'pill' }, statusIcon('good', '✓'), 'Safe weight format')],
+    ])),
+    section('Actions', el('div', { class: 'toolbar' }, copyBtn, openBtn, unloadBtn, delBtn)));
+}
+
+function renderModels(force = false) {
+  const inv = modelsInv;
+  if (!force && !changed('models', Boolean(inv), modelsLoading, modelsError, inv?.scanned_ms, modelsChartTable, modelsFilter, [...modelsSelected])) return;
+
+  const pruneBtn = $('#models-prune-blobs');
+  const totalOrphans = (inv?.runtimes || []).reduce((n, r) => n + (r.orphan_blob_count || 0), 0);
+  const totalOrphanBytes = (inv?.runtimes || []).reduce((n, r) => n + (r.orphan_blob_bytes || 0), 0);
+  if (pruneBtn) {
+    pruneBtn.hidden = totalOrphanBytes === 0;
+    if (totalOrphanBytes > 0) pruneBtn.textContent = `Clean ${fmt.int(totalOrphans)} orphan blob${totalOrphans === 1 ? '' : 's'} (${fmt.size(totalOrphanBytes)})`;
+  }
+  const toggleBtn = $('#models-chart-toggle');
+  if (toggleBtn) toggleBtn.textContent = modelsChartTable ? 'Show charts' : 'Show table';
+
+  const barEl = $('#models-storage-bar');
+  const chartsEl = $('#models-charts');
+  const locsEl = $('#models-locations');
+  const tbEl = $('#models-toolbar');
+  const bulkEl = $('#models-bulk-bar');
+  const listEl = $('#models-list');
+
+  if (!inv) {
+    if (barEl) fill(barEl);
+    if (chartsEl) fill(chartsEl, modelsError
+      ? emptyState('Could not scan local models', modelsError)
+      : emptyState('Scanning local model storage…', 'Inspecting Ollama, Hugging Face Hub, LM Studio, GPT4All, Jan, and AgentTame model caches.'));
+    if (locsEl) fill(locsEl);
+    if (listEl) fill(listEl);
+    return;
+  }
+
+  // Prune stale selections
+  const validIds = new Set(inv.models.filter((m) => m.deletable).map((m) => m.id));
+  for (const id of [...modelsSelected]) if (!validIds.has(id)) modelsSelected.delete(id);
+
+  // Storage bar & charts (or table)
+  const runtimes = inv.runtimes || [];
+  const totalBytes = inv.total_bytes || 0;
+  if (barEl) {
+    if (!runtimes.length || !totalBytes) {
+      fill(barEl);
+    } else {
+      fill(barEl, el('div', { class: 'storage-bar', role: 'img', 'aria-label': `Total local models storage ${fmt.size(totalBytes)}` },
+        runtimes.filter((r) => r.total_bytes > 0).map((r, i) => {
+          const pct = Math.max(2, (100 * r.total_bytes) / totalBytes);
+          return el('div', {
+            class: 'storage-seg',
+            'data-rt': r.id,
+            title: `${r.name}: ${fmt.size(r.total_bytes)} (${fmt.pct(r.total_bytes, totalBytes)})`,
+            style: { width: `${pct}%`, background: RUNTIME_COLORS[i % RUNTIME_COLORS.length] },
+            onclick: () => { modelsFilter.runtime = modelsFilter.runtime === r.id ? '' : r.id; renderModels(true); },
+          });
+        })));
+    }
+  }
+
+  if (chartsEl) {
+    if (!runtimes.length) {
+      fill(chartsEl, emptyState('No local model caches found', 'Checked Ollama (~/.ollama/models), Hugging Face Hub (~/.cache/huggingface/hub), LM Studio, GPT4All, Jan, and AgentTame Guardrails.'));
+    } else if (modelsChartTable) {
+      fill(chartsEl, smallTable(
+        ['Runtime / Tool', 'Models#', 'Running#', 'Storage#', 'Share#', 'Locations'],
+        runtimes.map((r) => [
+          r.name,
+          fmt.int(r.model_count),
+          fmt.int(r.running_count),
+          fmt.size(r.total_bytes),
+          fmt.pct(r.total_bytes, totalBytes),
+          el('span', { class: 'mono small' }, r.paths.join(', ') || '—'),
+        ]),
+        emptyState('No runtimes found', ''), 'Local model storage by runtime'));
+    } else {
+      // Donut SVG chart + Top 10 largest models horizontal bar chart
+      const radius = 56;
+      const circ = 2 * Math.PI * radius;
+      let offset = 0;
+      const nonZeroRts = runtimes.filter((r) => r.total_bytes > 0);
+      const svgNode = svg('svg', { viewBox: '0 0 148 148', role: 'img', 'aria-label': `Storage distribution across ${nonZeroRts.length} runtimes` },
+        svg('circle', { cx: 74, cy: 74, r: radius, fill: 'none', stroke: 'var(--grid)', 'stroke-width': 20 }));
+      const centerTop = el('strong', {}, fmt.size(totalBytes));
+      const centerSub = el('span', {}, `${fmt.int(inv.total_models)} models`);
+      const legendRows = [];
+
+      const highlightRt = (rtId) => {
+        for (const arc of svgNode.querySelectorAll('.donut-arc')) arc.classList.toggle('is-dim', Boolean(rtId) && arc.dataset.rt !== rtId);
+        for (const row of legendRows) row.classList.toggle('is-active', row.dataset.rt === rtId);
+        if (!rtId) {
+          centerTop.textContent = fmt.size(totalBytes);
+          centerSub.textContent = `${fmt.int(inv.total_models)} models`;
+        } else {
+          const r = runtimes.find((x) => x.id === rtId);
+          if (r) {
+            centerTop.textContent = fmt.size(r.total_bytes);
+            centerSub.textContent = `${r.name} (${fmt.pct(r.total_bytes, totalBytes)})`;
+          }
+        }
+      };
+
+      nonZeroRts.forEach((r, i) => {
+        const frac = totalBytes ? r.total_bytes / totalBytes : 0;
+        const dash = Math.max(2, frac * circ);
+        const color = RUNTIME_COLORS[i % RUNTIME_COLORS.length];
+        const arc = svg('circle', {
+          class: 'donut-arc',
+          'data-rt': r.id,
+          cx: 74, cy: 74, r: radius,
+          fill: 'none',
+          stroke: color,
+          'stroke-width': 20,
+          'stroke-dasharray': `${dash} ${circ}`,
+          'stroke-dashoffset': String(-offset),
+          transform: 'rotate(-90 74 74)',
+          tabindex: '0',
+          'aria-label': `${r.name}: ${fmt.size(r.total_bytes)} (${fmt.pct(r.total_bytes, totalBytes)})`,
+        });
+        offset += dash;
+        arc.addEventListener('pointerenter', () => highlightRt(r.id));
+        arc.addEventListener('focus', () => highlightRt(r.id));
+        arc.addEventListener('pointerleave', () => highlightRt(''));
+        arc.addEventListener('blur', () => highlightRt(''));
+        arc.addEventListener('click', () => { modelsFilter.runtime = modelsFilter.runtime === r.id ? '' : r.id; renderModels(true); });
+        svgNode.append(arc);
+
+        const row = el('div', {
+          class: 'donut-legend-row',
+          'data-rt': r.id,
+          onclick: () => { modelsFilter.runtime = modelsFilter.runtime === r.id ? '' : r.id; renderModels(true); },
+          onpointerenter: () => highlightRt(r.id),
+          onpointerleave: () => highlightRt(''),
+        },
+          el('span', { class: 'donut-dot', style: { background: color } }),
+          el('span', { class: 'name' }, r.name, el('span', { class: 'muted' }, ` (${fmt.int(r.model_count)})`)),
+          el('span', { class: 'size' }, fmt.size(r.total_bytes)));
+        legendRows.push(row);
+      });
+
+      const topModels = [...inv.models].sort((a, b) => b.size_bytes - a.size_bytes).slice(0, 8);
+      const maxModelBytes = Math.max(1, ...topModels.map((m) => m.size_bytes));
+      const topChart = topModels.length
+        ? el('div', { class: 'ranked' }, topModels.map((m) => {
+          const rtIdx = Math.max(0, runtimes.findIndex((r) => r.id === m.runtime));
+          const color = RUNTIME_COLORS[rtIdx % RUNTIME_COLORS.length];
+          return el('button', {
+            type: 'button',
+            class: 'model-bar-btn',
+            title: `${m.name} (${m.runtime_name}) — ${fmt.size(m.size_bytes)}. Click to inspect.`,
+            onclick: () => openModelDrawer(m),
+          },
+            el('div', { class: 'model-bar-head' },
+              el('span', { class: 'model-bar-name' }, m.name),
+              el('span', { class: 'small muted nowrap' }, m.runtime_name)),
+            el('div', { class: 'track' },
+              el('div', { class: 'bar', style: { width: `${Math.max(2, (84 * m.size_bytes) / maxModelBytes)}%`, background: color } }),
+              el('span', { class: 'val' }, fmt.size(m.size_bytes))));
+        }))
+        : emptyState('No models on disk', 'No individual model files found.');
+
+      fill(chartsEl, el('div', { class: 'storage-charts-grid' },
+        el('div', { class: 'storage-chart-box' },
+          el('h3', {}, 'Storage by tool / runtime'),
+          el('div', { class: 'donut-layout' },
+            el('div', { class: 'donut-wrap' }, svgNode, el('div', { class: 'donut-center' }, centerTop, centerSub)),
+            el('div', { class: 'donut-legend' }, legendRows))),
+        el('div', { class: 'storage-chart-box' },
+          el('h3', {}, 'Largest models on disk'),
+          topChart)));
+    }
+  }
+
+  // Storage locations cards
+  if (locsEl) {
+    fill(locsEl, runtimes.length
+      ? el('div', { class: 'runtime-cards' }, runtimes.map((r) => el('div', { class: 'runtime-card' },
+        el('div', { class: 'runtime-card-head' },
+          el('strong', {}, r.name),
+          el('div', { class: 'chips' },
+            r.running ? el('span', { class: 'pill' }, statusIcon('good', '▸'), 'API running') : null,
+            el('span', { class: 'tag' }, fmt.size(r.total_bytes)))),
+        el('div', { class: 'runtime-card-paths' },
+          (r.paths.length ? r.paths : ['Not on disk']).map((p) => el('div', { class: 'runtime-path-line' }, p))),
+        el('div', { class: 'runtime-card-meta' },
+          el('span', { class: 'small muted' }, `${fmt.int(r.model_count)} model${r.model_count === 1 ? '' : 's'}${r.running_count ? ` · ${fmt.int(r.running_count)} loaded` : ''}`),
+          r.orphan_blob_bytes ? el('span', { class: 'tag' }, `${fmt.size(r.orphan_blob_bytes)} orphan blobs`) : null),
+        el('div', { class: 'toolbar' },
+          r.abs_paths.length ? el('button', {
+            class: 'btn sm', type: 'button',
+            onclick: (e) => copyTextFeedback(r.abs_paths[0], e.currentTarget, '#models-msg'),
+          }, iconSvg(ICONS.copy, 13), 'Copy path') : null,
+          r.abs_paths.length ? el('button', {
+            class: 'btn sm', type: 'button',
+            onclick: () => act(async () => {
+              await post('/api/models/open', { runtime: r.id });
+              return `Opened ${r.paths[0]} in your file manager.`;
+            }, '#models-msg'),
+          }, iconSvg(ICONS.folder, 13), revealLabel) : null,
+          el('button', {
+            class: 'btn sm', type: 'button',
+            onclick: () => {
+              modelsFilter.runtime = modelsFilter.runtime === r.id ? '' : r.id;
+              renderModels(true);
+            },
+          }, modelsFilter.runtime === r.id ? 'Show all runtimes' : 'Filter models')))))
+      : emptyState('No model storage directories detected', 'Install Ollama, LM Studio, GPT4All, Jan, or download Hugging Face models to see them here.'));
+  }
+
+  // Models filter toolbar
+  if (tbEl) {
+    if (!tbEl.firstChild) {
+      const rtPick = el('select', {
+        id: 'models-rt-filter', class: 'input', 'aria-label': 'Filter by runtime',
+        onchange: (e) => { modelsFilter.runtime = e.target.value; renderModels(true); },
+      });
+      const fmtPick = el('select', {
+        id: 'models-fmt-filter', class: 'input', 'aria-label': 'Filter by format or state',
+        onchange: (e) => { modelsFilter.format = e.target.value; renderModels(true); },
+      }, [
+        ['', 'All formats & states'],
+        ['running', 'Loaded in memory now'],
+        ['warning', 'Security warnings (Pickle)'],
+        ['GGUF', 'GGUF'],
+        ['MLX', 'MLX'],
+        ['Safetensors', 'Safetensors'],
+        ['ONNX', 'ONNX'],
+        ['Pickle', 'Pickle'],
+      ].map(([v, t]) => el('option', { value: v }, t)));
+      const searchInput = el('input', {
+        id: 'models-search-filter', class: 'input', type: 'search',
+        placeholder: 'Search model name, path, quant', 'aria-label': 'Search local models',
+        oninput: (e) => { modelsFilter.q = e.target.value; renderModels(true); },
+      });
+      fill(tbEl, rtPick, fmtPick, searchInput);
+    }
+    const rtPick = $('#models-rt-filter');
+    if (rtPick) {
+      fill(rtPick, el('option', { value: '' }, `All tools (${fmt.int(inv.models.length)})`),
+        runtimes.map((r) => el('option', { value: r.id }, `${r.name} (${fmt.int(r.model_count)})`)));
+      rtPick.value = modelsFilter.runtime;
+    }
+    if ($('#models-fmt-filter')) $('#models-fmt-filter').value = modelsFilter.format;
+    if ($('#models-search-filter')) $('#models-search-filter').value = modelsFilter.q;
+  }
+
+  const shown = sortedFilteredModels();
+  // Bulk selection bar
+  if (bulkEl) {
+    const pickedModels = inv.models.filter((m) => modelsSelected.has(m.id));
+    bulkEl.hidden = pickedModels.length === 0;
+    if (pickedModels.length > 0) {
+      const estReclaim = pickedModels.reduce((n, m) => n + (m.unique_bytes || 0), 0);
+      fill(bulkEl,
+        el('strong', {}, `${fmt.int(pickedModels.length)} selected`),
+        el('span', { class: 'small muted' }, `~${fmt.size(estReclaim)} reclaimable`),
+        el('span', { class: 'spacer' }),
+        el('button', {
+          class: 'btn sm', type: 'button',
+          onclick: () => { modelsSelected.clear(); renderModels(true); },
+        }, 'Clear selection'),
+        el('button', {
+          class: 'btn sm danger-solid', type: 'button',
+          onclick: async () => {
+            const ok = await confirmActionModal({
+              title: `Delete ${fmt.int(pickedModels.length)} selected model${pickedModels.length === 1 ? '' : 's'}?`,
+              body: `Permanently removes ${fmt.int(pickedModels.length)} model${pickedModels.length === 1 ? '' : 's'} from disk (~${fmt.size(estReclaim)} reclaimable).`,
+              detail: pickedModels.slice(0, 5).map((m) => m.name).join(', ') + (pickedModels.length > 5 ? ` +${pickedModels.length - 5} more` : ''),
+              confirmLabel: `Delete ${fmt.int(pickedModels.length)} model${pickedModels.length === 1 ? '' : 's'}`,
+            });
+            if (!ok) return;
+            await act(async () => {
+              let freed = 0;
+              let done = 0;
+              for (const m of pickedModels) {
+                const res = await post('/api/models/delete', { id: m.id });
+                freed += res.freed_bytes || m.unique_bytes || 0;
+                done += 1;
+                modelsSelected.delete(m.id);
+              }
+              await loadModels();
+              return `Deleted ${fmt.int(done)} model${done === 1 ? '' : 's'} (~${fmt.size(freed)} freed).`;
+            }, '#models-msg');
+          },
+        }, iconSvg(ICONS.trash, 13), 'Delete selected'));
+    }
+  }
+
+  // Sortable models table
+  if (listEl) {
+    if (!shown.length) {
+      fill(listEl, emptyState('No models match', inv.models.length ? 'Clear the runtime, format, or search filter to see installed models.' : 'No local models were found in known storage folders.'));
+      return;
+    }
+    const deletableShown = shown.filter((m) => m.deletable);
+    const allChecked = deletableShown.length > 0 && deletableShown.every((m) => modelsSelected.has(m.id));
+    const selectAll = el('input', {
+      type: 'checkbox',
+      'aria-label': 'Select all visible deletable models',
+      checked: allChecked,
+      disabled: deletableShown.length === 0,
+      onchange: (e) => {
+        for (const m of deletableShown) {
+          if (e.target.checked) modelsSelected.add(m.id);
+          else modelsSelected.delete(m.id);
+        }
+        renderModels(true);
+      },
+    });
+
+    const sortBtn = (c) => {
+      const btn = el('button', {
+        type: 'button',
+        class: 'th-sort',
+        'aria-description': 'Sortable',
+        onclick: () => {
+          if (modelsFilter.sortBy === c.id) {
+            modelsFilter.sortDir = modelsFilter.sortDir === 'asc' ? 'desc' : 'asc';
+          } else {
+            modelsFilter.sortBy = c.id;
+            modelsFilter.sortDir = c.defaultDir;
+          }
+          const st = $('#models-sort-status');
+          if (st) st.textContent = `Sorted by ${c.label}, ${modelsFilter.sortDir}, ${fmt.int(shown.length)} models`;
+          renderModels(true);
+        },
+      }, c.label, iconSvg(ICONS.arrowDown, 12, 'sort-icon'));
+      const th = el('th', {
+        scope: 'col',
+        'aria-sort': modelsFilter.sortBy === c.id ? (modelsFilter.sortDir === 'asc' ? 'ascending' : 'descending') : null,
+      }, btn);
+      return th;
+    };
+
+    const tbody = el('tbody', {}, shown.map((m) => {
+      const cb = el('input', {
+        type: 'checkbox',
+        'aria-label': `Select ${m.name}`,
+        checked: modelsSelected.has(m.id),
+        disabled: !m.deletable,
+        title: m.deletable ? null : 'Built-in governance model cannot be deleted',
+        onchange: (e) => {
+          if (e.target.checked) modelsSelected.add(m.id);
+          else modelsSelected.delete(m.id);
+          renderModels(true);
+        },
+      });
+      const row = el('tr', {
+        class: 'clickable',
+        tabindex: '0',
+        onclick: (e) => { if (!isInteractiveClick(e)) openModelDrawer(m); },
+        onkeydown: (e) => {
+          if (e.target === row && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            openModelDrawer(m);
+          }
+        },
+      },
+        el('td', {}, cb),
+        el('td', {},
+          el('div', { class: 'item-row-head' },
+            el('button', { class: 'linklike rule-id', type: 'button', onclick: () => openModelDrawer(m) }, m.name),
+            m.running ? el('span', { class: 'pill' }, statusIcon('good', '▸'), m.vram_bytes ? `Running · ${fmt.size(m.vram_bytes)}` : 'Running') : null,
+            m.security === 'warning' ? el('span', { class: 'pill', title: m.security_detail }, statusIcon('warning', '!'), 'Pickle') : null),
+          el('div', { class: 'model-path' }, m.display_path)),
+        el('td', { class: 'nowrap' }, m.runtime_name),
+        el('td', {},
+          el('span', { class: 'tag' }, m.format),
+          m.parameter_size ? [' ', el('span', { class: 'tag' }, m.parameter_size)] : null,
+          m.quantization ? [' ', el('span', { class: 'tag' }, m.quantization)] : null),
+        el('td', { class: 'num' },
+          el('strong', {}, fmt.size(m.size_bytes)),
+          m.unique_bytes < m.size_bytes ? el('div', { class: 'second' }, `${fmt.size(m.unique_bytes)} unique`) : null),
+        el('td', { class: 'time', title: m.modified_ms ? fullTime(m.modified_ms) : '' }, m.modified_ms ? when(m.modified_ms) : '—'),
+        el('td', { class: 'nowrap' }, el('div', { class: 'row-actions' },
+          m.unloadable ? el('button', {
+            class: 'btn sm', type: 'button', title: 'Unload from RAM/VRAM',
+            onclick: () => act(async () => {
+              await post('/api/models/unload', { id: m.id });
+              await loadModels();
+              return `Unloaded ${m.name} from memory.`;
+            }, '#models-msg'),
+          }, 'Unload') : null,
+          el('button', {
+            class: 'btn sm', type: 'button', title: revealLabel,
+            onclick: () => act(async () => {
+              await post('/api/models/open', { id: m.id });
+              return `Opened ${m.display_path} in your file manager.`;
+            }, '#models-msg'),
+          }, iconSvg(ICONS.folder, 13)),
+          m.deletable ? el('button', {
+            class: 'btn sm danger', type: 'button', title: `Delete ${m.name}`,
+            onclick: () => deleteSingleModel(m),
+          }, iconSvg(ICONS.trash, 13), 'Delete') : el('span', { class: 'small muted' }, 'Built-in'))));
+      return row;
+    }));
+
+    fill(listEl, el('div', { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Installed local models table' },
+      el('table', { class: 'tbl wide' },
+        el('thead', {}, el('tr', {},
+          el('th', { scope: 'col' }, selectAll),
+          sortBtn(MODEL_COLS[0]),
+          sortBtn(MODEL_COLS[1]),
+          sortBtn(MODEL_COLS[2]),
+          sortBtn(MODEL_COLS[3]),
+          sortBtn(MODEL_COLS[4]),
+          el('th', { scope: 'col' }, 'Actions'))),
+        tbody)));
+  }
+}
+
+function renderRequestsCard(cardSel, listSel, kind, s) {
+  const cardEl = $(cardSel);
+  const listEl = $(listSel);
+  if (!cardEl || !listEl) return;
+  const rows = (s.requests || []).filter((q) => q.request?.kind === kind);
+  cardEl.hidden = !s.link && !rows.length;
+  if (!rows.length) {
+    fill(listEl, emptyState(`No ${kind === 'mcp' ? 'MCP' : 'skill'} requests yet`, 'Requests to your organization for new items appear here.'));
+    return;
+  }
+  fill(listEl, smallTable(['Name', 'AI', 'Reason', 'Requested', 'Policy now'],
+    rows.slice().reverse().map((q) => {
+      const req = q.request || {};
+      const st = itemPolicyChoice(req.agent, kind, req.name).split(':')[1] || (kind === 'mcp' ? 'unapproved' : 'unreviewed');
+      return [
+        el('span', { class: kind === 'mcp' ? 'mono' : '' }, req.name || '—'),
+        agentName(req.agent),
+        req.reason || '—',
+        q.ts_ms ? when(q.ts_ms) : '—',
+        itemStatusPill(st),
+      ];
+    }),
+    emptyState('No requests', ''), `${kind} requests table`));
+}
+
+function openRequestDialog(kind, where) {
+  const s = status || {};
+  const agents = Object.entries(s.catalog || {})
+    .sort(([, a], [, b]) => (a.name || '').localeCompare(b.name || ''))
+    .map(([id, spec]) => [id, spec.name || id]);
+  const agentSel = el('select', { class: 'input' }, agents.map(([id, label]) => el('option', { value: id }, label)));
+  const nameIn = el('input', { class: 'input mono', required: true, placeholder: kind === 'mcp' ? 'server-name' : 'skill-name' });
+  const reasonIn = el('textarea', { class: 'input', rows: '3', placeholder: 'Why this tool is needed for your work' });
+  const msgEl = el('p', { class: 'note', role: 'status', 'aria-live': 'polite' });
+  const form = el('form', {
+    class: 'form',
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const name = nameIn.value.trim();
+      if (!name) { msgEl.textContent = 'Enter a name.'; return; }
+      const ok = await act(async () => {
+        await post('/api/request', { kind, agent: agentSel.value, name, reason: reasonIn.value.trim() });
+        return `Asked your organization for ${name}.`;
+      }, where);
+      if (ok) drawer.close();
+    },
+  },
+    field('AI agent', agentSel),
+    field(kind === 'mcp' ? 'MCP server name' : 'Skill name', nameIn),
+    field('Reason', reasonIn),
+    msgEl,
+    el('div', { class: 'toolbar' }, el('button', { class: 'btn primary', type: 'submit' }, 'Send request')));
+  drawer.open(`Request ${kind === 'mcp' ? 'an MCP server' : 'a skill'}`, section('Organization request', form));
+}
+
+function renderManageMcp(force = false) {
   const s = status;
   if (!s) return;
   const editable = Boolean(s.settings_editable) && !s.link;
@@ -1465,71 +2353,180 @@ function renderSkillsMcp(force = false) {
     .map(([id, spec]) => [id, spec.name || id]);
   const installedIds = [...new Set((s.agents || []).map((a) => a.agent))];
 
-  const filtersBox = $('#skills-mcp-filters');
+  const filtersBox = $('#mcp-filters');
   if (filtersBox && !filtersBox.firstChild) {
     const agentPick = el('select', {
-      class: 'input', id: 'sm-agent-filter', 'aria-label': 'Filter by AI agent',
-      onchange: (e) => { skillsMcpFilter.agent = e.target.value; renderSkillsMcp(true); },
+      class: 'input', id: 'mcp-agent-filter', 'aria-label': 'Filter MCP servers by AI agent',
+      onchange: (e) => { mcpFilter.agent = e.target.value; renderManageMcp(true); },
     });
-    const kindOpts = [['all', 'All'], ['mcp', 'MCP servers'], ['skill', 'Skills']];
-    const kindSeg = el('div', { class: 'seg', role: 'group', 'aria-label': 'Item type' },
-      kindOpts.map(([value, text]) => el('button', {
-        type: 'button', 'aria-pressed': String(value === skillsMcpFilter.kind), 'data-kind': value,
-        onclick: () => {
-          skillsMcpFilter.kind = value;
-          for (const b of kindSeg.children) b.setAttribute('aria-pressed', String(b.dataset.kind === value));
-          renderSkillsMcp(true);
-        },
-      }, text)));
     const statusPick = el('select', {
-      class: 'input', 'aria-label': 'Filter by status',
-      onchange: (e) => { skillsMcpFilter.status = e.target.value; renderSkillsMcp(true); },
-    }, [['', 'All statuses'], ['approved', 'Approved'], ['monitored', 'Monitored (Skills)'], ['blocked', 'Blocked'], ['unapproved', 'Unapproved (MCP)'], ['unreviewed', 'Unreviewed (Skills)'], ['disabled', 'Disabled locally']]
-      .map(([v, t]) => el('option', { value: v }, t)));
-    const scopePick = el('select', {
-      class: 'input', 'aria-label': 'Filter by skill scope',
-      onchange: (e) => { skillsMcpFilter.scope = e.target.value; renderSkillsMcp(true); },
-    }, [['all', 'All scopes'], ['addon', 'User & plugins only'], ['builtin', 'Built-in only']]
-      .map(([v, t]) => el('option', { value: v }, t)));
+      class: 'input', 'aria-label': 'Filter MCP servers by status',
+      onchange: (e) => { mcpFilter.status = e.target.value; renderManageMcp(true); },
+    }, [
+      ['', 'All statuses'],
+      ['approved', 'Approved'],
+      ['ask', 'Ask every time'],
+      ['blocked', 'Blocked'],
+      ['unapproved', 'Not approved'],
+      ['disabled', 'Disabled locally'],
+    ].map(([v, t]) => el('option', { value: v }, t)));
+    const transportPick = el('select', {
+      class: 'input', 'aria-label': 'Filter MCP servers by transport',
+      onchange: (e) => { mcpFilter.transport = e.target.value; renderManageMcp(true); },
+    }, [
+      ['', 'All transports'],
+      ['stdio', 'Local stdio'],
+      ['http', 'Remote HTTP'],
+      ['plugin', 'Plugin'],
+      ['extension', 'Desktop extension'],
+      ['policy', 'Policy rule only'],
+    ].map(([v, t]) => el('option', { value: v }, t)));
     const search = el('input', {
-      class: 'input', type: 'search', placeholder: 'Search skills, MCP servers, paths', 'aria-label': 'Search skills and MCP servers',
-      value: skillsMcpFilter.q,
-      oninput: (e) => { skillsMcpFilter.q = e.target.value; renderSkillsMcp(true); },
+      class: 'input', type: 'search', placeholder: 'Search MCP servers, targets, paths', 'aria-label': 'Search MCP servers',
+      value: mcpFilter.q,
+      oninput: (e) => { mcpFilter.q = e.target.value; renderManageMcp(true); },
     });
-    const viewPick = viewModeSwitch(skillsMcpFilter.view, (v) => { skillsMcpFilter.view = v; renderSkillsMcp(true); }, 'Items view');
-    fill(filtersBox, agentPick, kindSeg, statusPick, scopePick, search, viewPick);
+    const viewPick = viewModeSwitch(mcpFilter.view, (v) => { mcpFilter.view = v; renderManageMcp(true); }, 'MCP servers view');
+    fill(filtersBox, agentPick, statusPick, transportPick, search, viewPick);
     fill($('#mcp-add-form'), mcpAddForm.form);
-    fill($('#skill-add-form'), skillAddForm.form);
+    $('#mcp-request-open')?.addEventListener('click', () => openRequestDialog('mcp', '#mcp-msg'));
   }
 
-  if (!force && !changed('skills-mcp', s.agents, s.mcp_registry, s.skills_registry, s.catalog, editable, Boolean(s.link))) return;
+  if (!force && !changed('manage-mcp', s.agents, s.mcp_registry, s.catalog, editable, Boolean(s.link), s.requests)) return;
 
-  const agentPick = $('#sm-agent-filter');
+  if ($('#mcp-request-open')) $('#mcp-request-open').hidden = !s.link;
+  const agentPick = $('#mcp-agent-filter');
   if (agentPick) {
-    const prev = skillsMcpFilter.agent;
+    const prev = mcpFilter.agent;
     const opts = [['', 'All AIs'], ...catalogIds.map(([id, n]) => [id, installedIds.includes(id) ? n : `${n} (not found)`])];
     fill(agentPick, opts.map(([v, t]) => el('option', { value: v }, t)));
     agentPick.value = prev;
   }
-  for (const addForm of [mcpAddForm, skillAddForm]) {
-    const prev = addForm.target.value;
-    fill(addForm.target, el('option', { value: '' }, 'All AIs (global)'), catalogIds.map(([id, n]) => el('option', { value: id }, n)));
-    addForm.target.value = prev;
-    for (const f of addForm.fields) f.disabled = !editable;
+  const prevTarget = mcpAddForm.target.value;
+  fill(mcpAddForm.target, el('option', { value: '' }, 'All AIs (global)'), catalogIds.map(([id, n]) => el('option', { value: id }, n)));
+  mcpAddForm.target.value = prevTarget;
+  for (const f of mcpAddForm.fields) f.disabled = !editable;
+
+  const q = mcpFilter.q.trim().toLowerCase();
+  const mcpItems = collectManagedItems('mcp', mcpFilter.agent).filter((it) => {
+    if (mcpFilter.status === 'disabled' && (it.enabled || it.scope === 'policy')) return false;
+    if (mcpFilter.status && mcpFilter.status !== 'disabled' && it.status !== mcpFilter.status) return false;
+    if (mcpFilter.transport && (it.transport || '') !== mcpFilter.transport) return false;
+    if (q && !`${it.name} ${it.agentLabel} ${it.source} ${it.target || ''} ${it.description || ''}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  fill($('#mcp-manage'), renderItemRows(mcpItems, 'mcp', editable, '#mcp-msg', true, mcpFilter.view));
+
+  const unapproved = mcpItems.filter((it) => it.status === 'unapproved' && it.agent);
+  fill($('#mcp-bulk-actions'),
+    el('button', {
+      class: 'btn sm', type: 'button',
+      onclick: () => act(async () => {
+        const r = await post('/api/mcp-wrap', { agent: mcpFilter.agent || '', wrap: true });
+        return `Wrapped ${(r.results || []).length} MCP server configuration(s) with L2 stdio gateway.`;
+      }, '#mcp-msg'),
+    }, 'Wrap stdio via gateway'),
+    el('button', {
+      class: 'btn sm', type: 'button',
+      onclick: () => act(async () => {
+        const r = await post('/api/mcp-wrap', { agent: mcpFilter.agent || '', wrap: false });
+        return `Unwrapped ${(r.results || []).length} MCP server configuration(s).`;
+      }, '#mcp-msg'),
+    }, 'Unwrap stdio'),
+    editable && unapproved.length
+      ? confirmButton(`Approve ${fmt.int(unapproved.length)} unapproved`, `Approve ${fmt.int(unapproved.length)} visible unapproved MCP servers for their respective AIs?`, () => {
+        saveSettings((next) => {
+          for (const it of unapproved) {
+            if (!it.agent) continue;
+            const list = [...new Set([...(next.agents[it.agent]?.mcp_approved || []), it.name])];
+            setAgentField(next, it.agent, 'mcp_approved', list);
+          }
+        }, '#mcp-msg');
+      })
+      : null);
+
+  renderRequestsCard('#mcp-requests-card', '#mcp-requests-list', 'mcp', s);
+  $('#mcp-note').textContent = s.link
+    ? 'Linked to an AgentTame Hub: governance approvals and blocks come from your organization, while local On/Off switches and Remove still control your own agent files.'
+    : editable
+      ? `Governance approvals and blocks are saved in ${s.settings_path}. Local On/Off switches and Remove edit your own agent config files (with .tame-backup).`
+      : `Governance policy is managed by your administrator in ${s.settings_path}. You can still toggle local On/Off switches in your own files.`;
+  renderManageKpis();
+}
+
+function renderManageSkills(force = false) {
+  const s = status;
+  if (!s) return;
+  const editable = Boolean(s.settings_editable) && !s.link;
+  const catalogIds = Object.entries(s.catalog || {})
+    .sort(([, a], [, b]) => (a.name || '').localeCompare(b.name || ''))
+    .map(([id, spec]) => [id, spec.name || id]);
+  const installedIds = [...new Set((s.agents || []).map((a) => a.agent))];
+
+  const filtersBox = $('#skills-filters');
+  if (filtersBox && !filtersBox.firstChild) {
+    const agentPick = el('select', {
+      class: 'input', id: 'skills-agent-filter', 'aria-label': 'Filter skills by AI agent',
+      onchange: (e) => { skillsFilter.agent = e.target.value; renderManageSkills(true); },
+    });
+    const statusPick = el('select', {
+      class: 'input', 'aria-label': 'Filter skills by status',
+      onchange: (e) => { skillsFilter.status = e.target.value; renderManageSkills(true); },
+    }, [
+      ['', 'All statuses'],
+      ['approved', 'Approved'],
+      ['monitored', 'Monitored'],
+      ['blocked', 'Blocked'],
+      ['unreviewed', 'Unreviewed'],
+      ['flagged', 'Flagged by scanner'],
+      ['disabled', 'Disabled locally'],
+    ].map(([v, t]) => el('option', { value: v }, t)));
+    const scopePick = el('select', {
+      class: 'input', 'aria-label': 'Filter by skill scope',
+      onchange: (e) => { skillsFilter.scope = e.target.value; renderManageSkills(true); },
+    }, [['all', 'All scopes'], ['addon', 'User & plugins only'], ['builtin', 'Built-in only']]
+      .map(([v, t]) => el('option', { value: v }, t)));
+    const search = el('input', {
+      class: 'input', type: 'search', placeholder: 'Search skills, descriptions, paths', 'aria-label': 'Search skills',
+      value: skillsFilter.q,
+      oninput: (e) => { skillsFilter.q = e.target.value; renderManageSkills(true); },
+    });
+    const viewPick = viewModeSwitch(skillsFilter.view, (v) => { skillsFilter.view = v; renderManageSkills(true); }, 'Skills view');
+    fill(filtersBox, agentPick, statusPick, scopePick, search, viewPick);
+    fill($('#skill-add-form'), skillAddForm.form);
+    $('#skills-request-open')?.addEventListener('click', () => openRequestDialog('skill', '#skills-msg'));
   }
 
-  const showMcp = skillsMcpFilter.kind === 'all' || skillsMcpFilter.kind === 'mcp';
-  const showSkill = skillsMcpFilter.kind === 'all' || skillsMcpFilter.kind === 'skill';
-  $('#mcp-manage-card').hidden = !showMcp;
-  $('#skills-manage-card').hidden = !showSkill;
+  if (!force && !changed('manage-skills', s.agents, s.skills_registry, s.catalog, editable, Boolean(s.link), s.requests)) return;
 
-  const mcpItems = filterItems(collectManagedItems('mcp', skillsMcpFilter.agent));
-  const skillItems = filterItems(collectManagedItems('skill', skillsMcpFilter.agent));
+  if ($('#skills-request-open')) $('#skills-request-open').hidden = !s.link;
+  const agentPick = $('#skills-agent-filter');
+  if (agentPick) {
+    const prev = skillsFilter.agent;
+    const opts = [['', 'All AIs'], ...catalogIds.map(([id, n]) => [id, installedIds.includes(id) ? n : `${n} (not found)`])];
+    fill(agentPick, opts.map(([v, t]) => el('option', { value: v }, t)));
+    agentPick.value = prev;
+  }
+  const prevTarget = skillAddForm.target.value;
+  fill(skillAddForm.target, el('option', { value: '' }, 'All AIs (global)'), catalogIds.map(([id, n]) => el('option', { value: id }, n)));
+  skillAddForm.target.value = prevTarget;
+  for (const f of skillAddForm.fields) f.disabled = !editable;
 
-  fill($('#mcp-manage'), renderItemRows(mcpItems, 'mcp', editable, '#skills-mcp-msg', true, skillsMcpFilter.view));
-  fill($('#skills-manage'), renderItemRows(skillItems, 'skill', editable, '#skills-mcp-msg', true, skillsMcpFilter.view));
+  const q = skillsFilter.q.trim().toLowerCase();
+  const skillItems = collectManagedItems('skill', skillsFilter.agent).filter((it) => {
+    if (skillsFilter.status === 'disabled' && (it.enabled || it.scope === 'policy')) return false;
+    if (skillsFilter.status === 'flagged' && !(it.poisoning || []).length) return false;
+    if (skillsFilter.status && !['disabled', 'flagged'].includes(skillsFilter.status) && it.status !== skillsFilter.status) return false;
+    if (skillsFilter.scope === 'addon' && it.scope === 'builtin') return false;
+    if (skillsFilter.scope === 'builtin' && it.scope !== 'builtin') return false;
+    if (q && !`${it.name} ${it.agentLabel} ${it.source} ${it.description || ''} ${it.scope || ''}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
 
-  const unreviewedUserSkills = skillItems.filter((it) => it.status === 'unreviewed' && it.scope !== 'builtin');
+  fill($('#skills-manage'), renderItemRows(skillItems, 'skill', editable, '#skills-msg', true, skillsFilter.view));
+
+  const unreviewedUserSkills = skillItems.filter((it) => it.status === 'unreviewed' && it.scope !== 'builtin' && it.agent);
   fill($('#skills-bulk-actions'), editable && unreviewedUserSkills.length
     ? confirmButton(`Approve ${fmt.int(unreviewedUserSkills.length)} unreviewed`, `Approve ${fmt.int(unreviewedUserSkills.length)} visible non-builtin skills for their respective AIs?`, () => {
       saveSettings((next) => {
@@ -1538,18 +2535,19 @@ function renderSkillsMcp(force = false) {
           const list = [...new Set([...(next.agents[it.agent]?.skills_approved || []), it.name])];
           setAgentField(next, it.agent, 'skills_approved', list);
         }
-      }, '#skills-mcp-msg');
+      }, '#skills-msg');
     })
     : null);
 
-  $('#skills-mcp-note').textContent = s.link
+  renderRequestsCard('#skills-requests-card', '#skills-requests-list', 'skill', s);
+  $('#skills-note').textContent = s.link
     ? 'Linked to an AgentTame Hub: governance approvals and blocks come from your organization, while local On/Off switches still control your own agent files.'
     : editable
-      ? `Governance approvals and blocks are saved in ${s.settings_path}. Local On/Off switches edit your own agent config files directly.`
+      ? `Governance approvals and blocks are saved in ${s.settings_path}. Local On/Off switches and Delete edit your own skill folders directly.`
       : `Governance policy is managed by your administrator in ${s.settings_path}. You can still toggle local On/Off switches in your own files.`;
 
-  $('#skill-search-card').hidden = !showSkill;
-  if (showSkill) renderTrustedSkills();
+  renderTrustedSkills();
+  renderManageKpis();
 }
 
 // ---------------------------------------------------------------- skills from trusted sources
@@ -2596,11 +3594,185 @@ function renderService() {
     canControl && !own ? el('p', { class: 'note' }, 'Restart runs the same program with the same arguments, so a rebuilt tamed takes over.') : null,
     service.installed && !own ? el('p', { class: 'note' }, `Your own service is installed too (${service.login_item}), but ${up ? 'the daemon above answers instead' : 'it is not answering'}.`) : null,
     !service.supported ? el('p', { class: 'note' }, 'This app cannot run its own service on this system: run tamed as a service yourself.') : null);
+  renderUninstallPanel();
+}
+
+async function loadUninstallPreview(force = false) {
+  if (uninstallLoading || uninstalledDone) return;
+  if (uninstallPreview && !force) {
+    renderUninstallPanel();
+    return;
+  }
+  uninstallLoading = true;
+  uninstallError = '';
+  renderUninstallPanel();
+  try {
+    uninstallPreview = await get('/api/uninstall/preview');
+  } catch (e) {
+    uninstallError = e.message || String(e);
+  } finally {
+    uninstallLoading = false;
+    renderUninstallPanel();
+  }
+}
+
+async function runUninstallFlow() {
+  const isDesktop = Boolean(service?.desktop_app);
+  const ok = await confirmActionModal({
+    title: 'Completely uninstall AgentTame Desk?',
+    warningTone: 'critical',
+    warning: uninstallOpts.remove_data
+      ? 'This removes ~/.agenttame including local settings, policies, canary honeytokens, and decision logs.'
+      : 'AgentTame Desk services and selected integrations will be removed.',
+    body: 'This action cannot be undone from inside the app.',
+    detail: [
+      uninstallOpts.disconnect_hooks ? 'Disconnect AI hooks & unwrap MCP servers' : null,
+      uninstallOpts.restore_disabled ? 'Restore disabled skills & MCP servers' : null,
+      uninstallOpts.remove_data ? `Delete ${uninstallPreview?.data_dir?.path || '~/.agenttame'}` : null,
+      uninstallOpts.remove_app ? `Remove installed app & CLI binaries${isDesktop ? ' and close AgentTame Desk' : ''}` : null,
+    ].filter(Boolean).join(' · '),
+    confirmLabel: 'Uninstall AgentTame Desk',
+    confirmClass: 'btn danger-solid',
+    requireText: 'UNINSTALL',
+  });
+  if (!ok) return;
+
+  const msg = $('#uninstall-msg');
+  if (msg) msg.textContent = 'Uninstalling AgentTame Desk…';
+  clearTimeout(timer);
+  uninstalledDone = true;
+  try {
+    uninstallResult = await post('/api/uninstall', {
+      confirm: 'UNINSTALL',
+      keep_hooks: !uninstallOpts.disconnect_hooks,
+      restore_disabled: uninstallOpts.restore_disabled,
+      remove_data: uninstallOpts.remove_data,
+      remove_app: uninstallOpts.remove_app,
+      exit_app: uninstallOpts.remove_app && isDesktop,
+    });
+    if (msg) {
+      msg.textContent = uninstallResult.exit_scheduled
+        ? 'Uninstall completed. Closing AgentTame Desk…'
+        : 'AgentTame Desk uninstall finished.';
+    }
+    renderUninstallPanel();
+  } catch (e) {
+    uninstalledDone = false;
+    schedule();
+    if (msg) msg.textContent = `Uninstall failed: ${e.message || e}`;
+  }
+}
+
+function renderUninstallPanel() {
+  const box = $('#uninstall-panel');
+  if (!box) return;
+  if (uninstallResult) {
+    const steps = (uninstallResult.steps || []).map((st) => {
+      const [tone, glyph] = st.status === 'error' ? ['critical', '✕']
+        : st.status === 'warning' ? ['warning', '!']
+          : st.status === 'skipped' ? ['neutral', '–']
+            : ['good', '✓'];
+      return el('div', { class: 'uninstall-item' },
+        el('span', {}, statusIcon(tone, glyph), ' ', el('strong', {}, st.label || st.id)),
+        el('span', { class: 'small muted' }, st.detail || st.status));
+    });
+    const sudoBox = uninstallResult.sudo_command
+      ? el('div', { class: 'uninstall-sudo' },
+        el('strong', { class: 'small' }, 'Run in Terminal to finish system-wide cleanup:'),
+        el('code', {}, uninstallResult.sudo_command),
+        el('button', {
+          class: 'btn sm', type: 'button',
+          onclick: (e) => copyTextFeedback(uninstallResult.sudo_command, e.currentTarget, '#uninstall-msg'),
+        }, 'Copy'))
+      : null;
+    const devNote = uninstallResult.running_from_dev_build
+      ? el('p', { class: 'note' }, 'Running from a repository dev build: source build files inside target/ were left untouched.')
+      : null;
+    fill(box, el('div', { class: 'uninstall-result' }, el('div', { class: 'uninstall-checklist' }, steps), sudoBox, devNote));
+    return;
+  }
+  if (uninstallLoading && !uninstallPreview) {
+    fill(box, el('p', { class: 'small muted' }, 'Scanning installed components…'));
+    return;
+  }
+  if (uninstallError) {
+    fill(box, el('p', { class: 'note' }, `Could not scan components: ${uninstallError}`));
+    return;
+  }
+  const pre = uninstallPreview;
+  if (!pre) {
+    fill(box, el('p', { class: 'small muted' }, 'Click Refresh scan to inspect AgentTame Desk components on this device.'));
+    return;
+  }
+
+  const hooksCount = (pre.connected_hooks || []).length;
+  const mcpCount = (pre.wrapped_mcp || []).length;
+  const disCount = (pre.disabled_items || []).length;
+  const dataExists = Boolean(pre.data_dir?.exists);
+  const dataLabel = dataExists
+    ? `${fmt.size(pre.data_dir.size_bytes || 0)} (${fmt.int(pre.data_dir.file_count || 0)} files)`
+    : 'Not present';
+  const appPaths = [
+    ...(pre.app_bundles || []).map((a) => a.path),
+    ...(pre.cli_binaries || []).map((b) => b.path),
+    ...(pre.desktop_entries || []).map((d) => d.path),
+  ];
+
+  const checklist = el('div', { class: 'uninstall-checklist' },
+    el('div', { class: 'uninstall-item' },
+      el('span', {}, el('strong', {}, 'AI hooks & wrapped MCP servers')),
+      el('span', { class: 'mono small muted' }, `${fmt.int(hooksCount)} hook file(s), ${fmt.int(mcpCount)} wrapped MCP config(s)`)),
+    el('div', { class: 'uninstall-item' },
+      el('span', {}, el('strong', {}, 'Disabled skills & MCP servers')),
+      el('span', { class: 'mono small muted' }, disCount ? `${fmt.int(disCount)} item(s) paused by AgentTame` : 'None')),
+    el('div', { class: 'uninstall-item' },
+      el('span', {}, el('strong', {}, 'Background services')),
+      el('span', { class: 'mono small muted' },
+        [
+          pre.login_service?.installed ? 'Login service' : null,
+          pre.ollama_proxy?.installed ? 'Ollama proxy' : null,
+          pre.running_daemon?.user_socket_running || pre.running_daemon?.dev_socket_running ? 'Active daemon' : null,
+        ].filter(Boolean).join(' · ') || 'None installed')),
+    el('div', { class: 'uninstall-item' },
+      el('span', {}, el('strong', {}, 'Local data folder')),
+      el('span', { class: 'mono small muted' }, `${pre.data_dir?.path || '~/.agenttame'} — ${dataLabel}`)),
+    el('div', { class: 'uninstall-item' },
+      el('span', {}, el('strong', {}, 'Installed app & CLI binaries')),
+      el('span', { class: 'mono small muted' }, appPaths.length ? `${fmt.int(appPaths.length)} installed target(s)` : 'None detected in /Applications, ~/Applications, ~/.local/bin, or /usr/local/bin')));
+
+  const optRow = (key, label) => el('label', { class: 'uninstall-option' },
+    el('input', {
+      type: 'checkbox',
+      checked: uninstallOpts[key],
+      onchange: (e) => { uninstallOpts[key] = e.target.checked; },
+    }),
+    el('span', {}, label));
+
+  const options = el('div', { class: 'uninstall-options' },
+    optRow('disconnect_hooks', 'Disconnect all AI agent hooks, unwrap stdio MCP servers, and restore Ollama port 11434'),
+    optRow('restore_disabled', 'Restore skills & MCP servers that AgentTame disabled'),
+    optRow('remove_data', 'Delete local settings, honeytokens, and decision logs in ~/.agenttame'),
+    optRow('remove_app', `Remove installed AgentTame Desk app bundle and CLI binaries${service?.desktop_app ? ' (closes this app)' : ''}`));
+
+  const sudoNote = pre.sudo_command
+    ? el('p', { class: 'note' }, 'Some system-wide files or package receipts require administrator privileges; the exact sudo command will be provided after uninstall.')
+    : null;
+  const devNote = pre.running_from_dev_build
+    ? el('p', { class: 'note' }, 'Running from a repository dev build: only installed copies in standard folders will be removed, not workspace build files.')
+    : null;
+
+  fill(box,
+    checklist,
+    options,
+    el('div', { class: 'toolbar' },
+      el('button', { class: 'btn danger-solid', type: 'button', onclick: runUninstallFlow }, 'Uninstall AgentTame Desk')),
+    sudoNote,
+    devNote);
 }
 
 function renderAppPrefs() {
   if (!changed('app-prefs', prefs)) return;
-  const form = prefsForm([['overview', 'Overview'], ['logs', 'Logs'], ['reports', 'Reports'], ['settings', 'Settings']], savePrefs);
+  const form = prefsForm([['overview', 'Overview'], ['manage', 'Manage AI'], ['logs', 'Logs'], ['reports', 'Reports'], ['settings', 'Settings']], savePrefs);
   const currentDaemonMode = prefs.daemon_mode || 'off';
   form.appendChild(
     field('When this app closes',
@@ -3091,10 +4263,70 @@ async function loadReport() {
   renderReports();
 }
 
+function saveReportItemStatus(kind, name, nextStatus, where) {
+  return saveSettings((next) => {
+    const regKey = kind === 'mcp' ? 'mcp_registry' : 'skills_registry';
+    const ownKeys = kind === 'mcp'
+      ? ['mcp_approved', 'mcp_ask', 'mcp_blocked']
+      : ['skills_approved', 'skills_monitored', 'skills_blocked'];
+    for (const id of Object.keys(next.agents || {})) {
+      for (const k of ownKeys) {
+        const list = (next.agents[id]?.[k] || []).filter((x) => x !== name);
+        setAgentField(next, id, k, list);
+      }
+    }
+    next.policy = { ...(next.policy || {}) };
+    if (!next.policy[regKey]) next.policy[regKey] = JSON.parse(JSON.stringify(status?.[regKey] || {}));
+    const reg = next.policy[regKey];
+    const prev = reg[name] || {};
+    if (nextStatus === 'unapproved' || nextStatus === 'unreviewed') {
+      delete reg[name];
+    } else if (nextStatus === 'approved') {
+      reg[name] = kind === 'mcp'
+        ? { sha256: prev.sha256 || '' }
+        : { status: 'approved' };
+    } else {
+      reg[name] = { ...(prev.sha256 ? { sha256: prev.sha256 } : {}), status: nextStatus };
+    }
+  }, where).then((ok) => {
+    if (ok) {
+      delete sigs.report;
+      setTimeout(refresh, 350);
+    }
+    return ok;
+  });
+}
+
+function reportItemStatusControl(kind, name, currentStatus, editable) {
+  if (!editable) return itemStatusPill(currentStatus);
+  const [tone, glyph] = itemStatusInfo(currentStatus);
+  const icon = statusIcon(tone, glyph);
+  const options = kind === 'mcp'
+    ? [['unapproved', 'Not approved'], ['approved', 'Approved'], ['ask', 'Ask every time'], ['blocked', 'Blocked']]
+    : [['unreviewed', 'Unreviewed'], ['approved', 'Approved'], ['monitored', 'Monitored'], ['blocked', 'Blocked']];
+  const sel = el('select', {
+    class: `input${currentStatus !== 'unapproved' && currentStatus !== 'unreviewed' ? ' changed' : ''}`,
+    'aria-label': `Set policy status for ${kind === 'mcp' ? 'MCP server' : 'skill'} ${name}`,
+    onchange: (e) => {
+      const val = e.target.value;
+      const [nextTone, nextGlyph] = itemStatusInfo(val);
+      icon.className = `status-icon ${nextTone}`;
+      icon.textContent = nextGlyph;
+      sel.disabled = true;
+      saveReportItemStatus(kind, name, val, '#report-note').finally(() => {
+        if (document.body.contains(sel)) sel.disabled = Boolean(status?.link) || !Boolean(status?.settings_editable);
+      });
+    },
+  }, options.map(([v, t]) => el('option', { value: v }, t)));
+  sel.value = options.some(([v]) => v === currentStatus) ? currentStatus : options[0][0];
+  return el('div', { class: 'report-status-ctrl' }, icon, sel);
+}
+
 function renderReports() {
   if (currentView() !== 'reports') return;
   if (!$('#report-tools').firstChild) fill($('#report-tools'), reportTools);
-  if (!changed('report', reportAt, reportDays, reportTable, report?.length, reportError, prefs, status?.agents)) return;
+  const editable = Boolean(status?.settings_editable) && !status?.link;
+  if (!changed('report', reportAt, reportDays, reportTable, report?.length, reportError, prefs, status?.agents, status?.mcp_registry, status?.skills_registry, editable)) return;
   const items = report || [];
   const count = (e) => items.filter((r) => r.decision?.effect === e).length;
   const observed = items.filter((r) => r.mode === 'observe' && r.decision?.effect !== 'allow').length;
@@ -3109,7 +4341,10 @@ function renderReports() {
   $('#report-timeline-sub').textContent = drawTimeline($('#report-timeline'), items,
     { at: (r) => r.ts_ms, effect: (r) => r.decision?.effect, span: reportDays ? reportDays * 86400e3 : Infinity, asTable: reportTable });
   fill($('#report-decisions'), decisionReports(items, false));
-  fill($('#report-monitoring'), monitoringReports(status?.agents || [], false));
+  fill($('#report-monitoring'), monitoringReports(status?.agents || [], false, (d) => d, {
+    renderMcpStatus: (name, st) => reportItemStatusControl('mcp', name, st, editable),
+    renderSkillStatus: (name, st) => reportItemStatusControl('skill', name, st, editable),
+  }));
   if (!/^(Saved|Working|Not saved|Export failed)/.test($('#report-note').textContent)) {
     $('#report-note').textContent = reportError ? `Could not load the decision log: ${reportError}`
       : `From the decision log on this device${status?.decision_log ? ` (${status.decision_log})` : ''}, which keeps ${report?.days || 30} days. `
@@ -3121,11 +4356,47 @@ $('#rescan').addEventListener('click', () => act(async () => {
   await post('/api/rescan', {});
   return 'Scanning for AI now.';
 }));
-$('#skills-mcp-rescan')?.addEventListener('click', () => act(async () => {
+$('#models-rescan')?.addEventListener('click', () => act(async () => {
+  await loadModels();
+  return modelsInv ? `Scanned ${fmt.int(modelsInv.total_models)} local models (${fmt.size(modelsInv.total_bytes)}).` : 'Scan finished.';
+}, '#models-msg'));
+$('#models-chart-toggle')?.addEventListener('click', () => {
+  modelsChartTable = !modelsChartTable;
+  renderModels(true);
+});
+$('#models-prune-blobs')?.addEventListener('click', async () => {
+  const totalOrphans = (modelsInv?.runtimes || []).reduce((n, r) => n + (r.orphan_blob_count || 0), 0);
+  const totalOrphanBytes = (modelsInv?.runtimes || []).reduce((n, r) => n + (r.orphan_blob_bytes || 0), 0);
+  if (!totalOrphanBytes) return;
+  const ok = await confirmActionModal({
+    title: `Clean ${fmt.int(totalOrphans)} orphan Ollama blob${totalOrphans === 1 ? '' : 's'}?`,
+    body: `Removes unreferenced Ollama blob files not used by any installed model manifest, reclaiming ${fmt.size(totalOrphanBytes)}.`,
+    confirmLabel: 'Clean orphan blobs',
+  });
+  if (!ok) return;
+  await act(async () => {
+    const res = await post('/api/models/prune-blobs', {});
+    await loadModels();
+    return `Removed ${fmt.int(res.removed_count)} orphan blob(s) (${fmt.size(res.freed_bytes)} freed).`;
+  }, '#models-msg');
+});
+$('#mcp-rescan')?.addEventListener('click', () => act(async () => {
   await post('/api/rescan', {});
   setTimeout(refresh, 350);
-  return 'Scanning for AI, skills, and MCP servers now.';
-}, '#skills-mcp-msg'));
+  return 'Scanning for AI and MCP servers now.';
+}, '#mcp-msg'));
+$('#skills-rescan')?.addEventListener('click', () => act(async () => {
+  await post('/api/rescan', {});
+  setTimeout(refresh, 350);
+  return 'Scanning for AI and skills now.';
+}, '#skills-msg'));
+$('#uninstall-refresh')?.addEventListener('click', () => loadUninstallPreview(true));
+$('#manage-subtabs')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-tab]');
+  if (!btn) return;
+  location.hash = viewHref('manage', btn.dataset.tab);
+});
+if ($('#manage-subtabs')) tabKeys($('#manage-subtabs'), (key) => { location.hash = viewHref('manage', key); });
 $('#rescan').before(connectAll, ' ');
 $('#refresh-now').addEventListener('click', refresh);
 $('#report-chart-toggle').addEventListener('click', () => { reportTable = !reportTable; renderReports(); });

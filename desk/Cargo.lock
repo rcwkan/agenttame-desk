@@ -3069,7 +3069,7 @@ dependencies = [
 
 [[package]]
 name = "tame"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "flate2",
  "ort",
@@ -3086,7 +3086,7 @@ dependencies = [
 
 [[package]]
 name = "tame-desktop"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "muda",
  "objc2",
@@ -3099,21 +3099,21 @@ dependencies = [
 
 [[package]]
 name = "tame-linux"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "tame-macos"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "tame-windows"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "windows-sys 0.61.2",
 ]

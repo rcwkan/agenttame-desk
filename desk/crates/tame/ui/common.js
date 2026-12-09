@@ -40,7 +40,14 @@ const fmt = {
   int: (n) => nf.format(n || 0),
   big: (n) => (n >= 10000 ? compact.format(n) : nf.format(n || 0)),
   pct: (part, whole) => (whole ? `${Math.round((100 * part) / whole)}%` : '0%'),
-  size: (n) => (n < 1024 ? `${nf.format(n || 0)} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`),
+  size: (n) => {
+    const v = n || 0;
+    if (v < 1024) return `${nf.format(v)} B`;
+    if (v < 1048576) return `${(v / 1024).toFixed(1)} KB`;
+    if (v < 1073741824) return `${(v / 1048576).toFixed(1)} MB`;
+    if (v < 1099511627776) return `${(v / 1073741824).toFixed(2)} GB`;
+    return `${(v / 1099511627776).toFixed(2)} TB`;
+  },
 };
 
 function ago(ms) {
@@ -639,6 +646,13 @@ const ICONS = {
   cards: ['M2.5 2.5h11v4.5h-11z', 'M2.5 9h11v4.5h-11z'],
   grid: ['M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z'],
   info: ['M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z', 'M8 7.25v3.5', 'M8 5.25h.01'],
+  storage: ['M2.5 4.25c0-1 2.46-1.75 5.5-1.75s5.5.75 5.5 1.75-2.46 1.75-5.5 1.75-5.5-.75-5.5-1.75z',
+    'M2.5 4.25v3.5c0 .97 2.46 1.75 5.5 1.75s5.5-.78 5.5-1.75v-3.5',
+    'M2.5 7.75v3.75c0 .97 2.46 1.75 5.5 1.75s5.5-.78 5.5-1.75V7.75'],
+  folder: ['M2 4.5a1 1 0 0 1 1-1h3.2l1.3 1.5H13a1 1 0 0 1 1 1v6.25a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z'],
+  trash: ['M3 4.5h10', 'M6 4.5V3h4v1.5', 'M4.5 4.5l.6 8.5a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.5'],
+  copy: ['M5.5 5.5h7v8h-7z', 'M3.5 10.5h-1v-8h7v1'],
+  external: ['M9.5 2.5h4v4', 'M7.5 8.5l6-6', 'M12.5 9v3.5a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1H7'],
 };
 
 // Static markup names its icons (data-icon); the drawings live above.
@@ -1616,7 +1630,7 @@ function decisionReports(items, fleet, deviceLabel = (d) => d) {
  * Monitoring cards over the AI inventory `installs` (each with `device` in the fleet): governance coverage, the
  * findings, MCP servers and whether they are approved, when each AI was last used, and the models runtimes hold.
  */
-function monitoringReports(installs, fleet, deviceLabel = (d) => d) {
+function monitoringReports(installs, fleet, deviceLabel = (d) => d, opts = {}) {
   const none = emptyState('No AI found', 'Nothing from the agent catalog is installed here.');
   const coverage = [
     ['Governed', installs.filter((a) => a.hookable && a.hooked).length, 'good', '✓'],
@@ -1636,8 +1650,9 @@ function monitoringReports(installs, fleet, deviceLabel = (d) => d) {
   for (const a of installs) {
     const aiLabel = a.name || agentName(a.agent);
     for (const s of a.mcp_servers || []) {
-      const e = servers.get(s) || { ais: new Set(), devices: new Set(), unapproved: false, blocked: false, ask: false };
+      const e = servers.get(s) || { ais: new Set(), agentIds: new Set(), devices: new Set(), unapproved: false, blocked: false, ask: false };
       e.ais.add(aiLabel);
+      if (a.agent) e.agentIds.add(a.agent);
       if (a.device) e.devices.add(a.device);
       e.unapproved ||= (a.mcp_unapproved || []).includes(s);
       const item = (a.mcp_items || []).find((m) => m.name === s);
@@ -1647,11 +1662,13 @@ function monitoringReports(installs, fleet, deviceLabel = (d) => d) {
     }
     for (const sk of a.skill_items || []) {
       if (sk.scope === 'builtin' || !sk.enabled) continue;
-      const e = skills.get(sk.name) || { ais: new Set(), devices: new Set(), status: 'unreviewed' };
+      const e = skills.get(sk.name) || { ais: new Set(), agentIds: new Set(), devices: new Set(), status: 'unreviewed' };
       e.ais.add(aiLabel);
+      if (a.agent) e.agentIds.add(a.agent);
       if (a.device) e.devices.add(a.device);
       if (sk.status === 'blocked') e.status = 'blocked';
-      else if (sk.status === 'approved' && e.status !== 'blocked') e.status = 'approved';
+      else if (sk.status === 'monitored' && e.status !== 'blocked') e.status = 'monitored';
+      else if (sk.status === 'approved' && !['blocked', 'monitored'].includes(e.status)) e.status = 'approved';
       skills.set(sk.name, e);
     }
   }
@@ -1669,15 +1686,19 @@ function monitoringReports(installs, fleet, deviceLabel = (d) => d) {
       emptyState('No findings', 'No risky setting or exposure was found.'))),
     card('MCP servers', 'Servers the AIs are configured to call, and whether your organization approved them.',
       smallTable(['Server', 'Used by', ...(fleet ? ['Devices#'] : []), 'Approved'],
-        [...servers].sort((a, b) => Number(b[1].blocked) - Number(a[1].blocked) || Number(b[1].unapproved) - Number(a[1].unapproved) || a[0].localeCompare(b[0])).map(([s, e]) => [
-          el('span', { class: 'mono' }, s), nameList(e.ais), ...(fleet ? [fmt.int(e.devices.size)] : []),
-          itemStatusPill(e.blocked ? 'blocked' : e.unapproved ? 'unapproved' : e.ask ? 'ask' : 'approved')]),
+        [...servers].sort((a, b) => Number(b[1].blocked) - Number(a[1].blocked) || Number(b[1].unapproved) - Number(a[1].unapproved) || a[0].localeCompare(b[0])).map(([s, e]) => {
+          const st = e.blocked ? 'blocked' : e.unapproved ? 'unapproved' : e.ask ? 'ask' : 'approved';
+          return [
+            el('span', { class: 'mono' }, s), nameList(e.ais), ...(fleet ? [fmt.int(e.devices.size)] : []),
+            opts.renderMcpStatus ? opts.renderMcpStatus(s, st, e) : itemStatusPill(st),
+          ];
+        }),
         emptyState('No MCP servers', 'None of the AIs found has MCP servers configured.'), 'MCP servers report')),
     card('Skills', 'Add-on skills installed across the AIs, and whether they are approved or blocked.',
       smallTable(['Skill', 'Used by', ...(fleet ? ['Devices#'] : []), 'Status'],
         [...skills].sort((a, b) => Number(b[1].status === 'blocked') - Number(a[1].status === 'blocked') || a[0].localeCompare(b[0])).map(([s, e]) => [
           el('span', {}, s), nameList(e.ais), ...(fleet ? [fmt.int(e.devices.size)] : []),
-          itemStatusPill(e.status)]),
+          opts.renderSkillStatus ? opts.renderSkillStatus(s, e.status, e) : itemStatusPill(e.status)]),
         emptyState('No add-on skills', 'None of the AIs found has add-on skills installed.'), 'Skills report')),
     card('Activity', 'When each AI was last used, from file dates, and whether it is running.',
       smallTable(['AI', ...(fleet ? ['Device'] : []), 'Last used', 'Running'],

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag (e.g. v0.1.1)
+        description: Release tag (e.g. v0.1.2)
         required: true
-        default: v0.1.1
+        default: v0.1.2
 
 permissions:
   contents: write
@@ -96,8 +96,10 @@ jobs:
             echo "Licensed under **Apache-2.0**."
             echo ""
             echo "### Highlights"
-            echo "- Workstation enforcement daemon (\`tamed\`), hook shim (\`tame\`), local policy engine (\`tamehub\`), and desktop UI (\`agenttame-desk\`)."
-            echo "- First-run initial setup dialog for choosing Enforcement mode (default: Observe only), Default level (default: Audit), and optional mini-Jev prompt checking (default: Off)."
+            echo "- **Manage AI Workspace:** Local AI model storage breakdown & charts (Ollama, Hugging Face, LM Studio, GPT4All, Jan, Guardrails) with live RAM/VRAM status, unload, delete, and orphan blob cleanup; MCP server management & L2 \`tame mcp-shim\` wrap/unwrap; Skills management with trust scores, poisoning signals, Trusted Sources, and external repository warning dialogs."
+            echo "- **Inline Reports Policy Controls:** Update MCP server approval status and skill policy status directly from **Reports → Monitoring**."
+            echo "- **Complete Multi-Surface Uninstaller:** In-app under **Settings → Service → Uninstall AgentTame Desk**, via \`tame uninstall\`, or with \`scripts/uninstall_desk.sh\` / \`uninstall.sh\`."
+            echo "- **First-Run Setup & Software Updates:** Safe Observe-only / Audit onboarding defaults plus signed SHA-256 GitHub release checks."
             echo ""
             echo "### Easy Install Packages"
             echo "- **macOS:** \`AgentTame-Desk-${VERSION}-macos-arm64.pkg\` (GUI installer + CLI in \`/usr/local/bin\`), \`AgentTame-Desk-${VERSION}-macos-arm64.dmg\` (drag-and-drop), \`agenttame-desk-${VERSION}-macos-arm64.tar.gz\` (portable archive + \`install.sh\`)"

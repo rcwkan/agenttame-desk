@@ -22,17 +22,27 @@ pub fn home() -> PathBuf {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default()
 }
 
+pub fn builtin_catalog() -> Value {
+    let data_str = crate::DEFAULT_POLICY.iter().find(|(name, _)| *name == "data.json").map(|(_, d)| *d).unwrap_or("{}");
+    let data: Value = serde_json::from_str(data_str).unwrap_or_default();
+    data.get("agents").cloned().unwrap_or(json!({}))
+}
+
+pub fn catalog_for_cleanup() -> Value {
+    match crate::request_within(crate::ui::STATUS.into(), 1000)
+        .and_then(|line| serde_json::from_str::<Value>(&line).map_err(|e| e.to_string()))
+    {
+        Ok(status) if status.get("catalog").is_some_and(Value::is_object) => status["catalog"].clone(),
+        _ => builtin_catalog(),
+    }
+}
+
 fn load_catalog() -> Result<(Value, bool), String> {
     let (catalog_val, from_daemon) = match crate::request_within(crate::ui::STATUS.into(), 3000)
         .and_then(|line| serde_json::from_str::<Value>(&line).map_err(|e| e.to_string()))
     {
         Ok(status) => (status.get("catalog").cloned().unwrap_or(json!({})), true),
-        Err(_) => {
-            // When the daemon is not reachable, fall back to the built-in policy catalog
-            let data_str = crate::DEFAULT_POLICY.iter().find(|(name, _)| *name == "data.json").map(|(_, d)| *d).unwrap_or("{}");
-            let data: Value = serde_json::from_str(data_str).unwrap_or_default();
-            (data.get("agents").cloned().unwrap_or(json!({})), false)
-        }
+        Err(_) => (builtin_catalog(), false),
     };
     if !catalog_val.is_object() {
         return Err("the agent catalog is unavailable".into());
@@ -136,12 +146,359 @@ fn toggle_item_in(home: &Path, catalog: &Value, body: &Value) -> Result<Value, S
     Ok(json!({"ok": true, "changed": changed, "agent": agent, "kind": kind, "name": name, "enabled": enabled}))
 }
 
+/// Removes an individual MCP server from `agent`'s local configuration (JSON server maps or extension folders)
+/// in this user's `home`, preserving `.tame-backup`.
+pub fn remove_mcp_item(home: &Path, body: &Value) -> Result<Value, String> {
+    let (catalog, from_daemon) = load_catalog()?;
+    let res = remove_mcp_item_in(home, &catalog, body)?;
+    if from_daemon {
+        let _ = crate::request_within(r#"{"op":"rescan"}"#.into(), 3000);
+    }
+    Ok(res)
+}
+
+fn remove_mcp_item_in(home: &Path, catalog: &Value, body: &Value) -> Result<Value, String> {
+    let agent = body["agent"].as_str().ok_or("missing agent")?;
+    let name = body["name"].as_str().ok_or("missing MCP server name")?;
+    let source = body["source"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        return Err("invalid MCP server name".into());
+    }
+    let spec = catalog.get(agent).ok_or_else(|| format!("{agent}: not in the agent catalog"))?;
+    let wanted_src = source.map(|s| crate::agents::expand(s, home));
+
+    for src in spec["mcp"].as_array().into_iter().flatten() {
+        let key = src["key"].as_str().unwrap_or("/mcpServers");
+        if let Some(dir_pat) = src["dir"].as_str() {
+            for dir in crate::agents::expand_glob(dir_pat, home) {
+                if wanted_src.as_deref().is_some_and(|w| w != dir) {
+                    continue;
+                }
+                for candidate in [dir.join(name), dir.join(".agenttame-disabled").join(name)] {
+                    if let Ok(meta) = fs::symlink_metadata(&candidate) {
+                        if meta.is_dir() && !meta.file_type().is_symlink() {
+                            fs::remove_dir_all(&candidate).map_err(|e| format!("cannot remove {name}: {e}"))?;
+                        } else {
+                            fs::remove_file(&candidate).map_err(|e| format!("cannot remove {name}: {e}"))?;
+                        }
+                        return Ok(json!({"ok": true, "removed": true, "agent": agent, "name": name}));
+                    }
+                }
+            }
+            continue;
+        }
+        let files: Vec<String> = match &src["file"] {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            _ => Vec::new(),
+        };
+        for pat in files {
+            for file in crate::agents::expand_glob(&pat, home) {
+                if wanted_src.as_deref().is_some_and(|w| w != file) || !file.is_file() {
+                    continue;
+                }
+                let Ok(text) = fs::read_to_string(&file) else { continue };
+                let Ok(doc) = serde_json::from_str::<Value>(&text) else { continue };
+                let in_active = doc.pointer(key).and_then(Value::as_object).is_some_and(|m| m.contains_key(name));
+                let in_disabled = doc.pointer("/_tame_disabled_mcpServers").and_then(Value::as_object).is_some_and(|m| m.contains_key(name));
+                if !in_active && !in_disabled {
+                    continue;
+                }
+                let wrote = edit_json(&file, |d| {
+                    if let Some(map) = d.pointer_mut(key).and_then(Value::as_object_mut) {
+                        map.remove(name);
+                    }
+                    if let Some(map) = d.pointer_mut("/_tame_disabled_mcpServers").and_then(Value::as_object_mut) {
+                        map.remove(name);
+                    }
+                    if d.pointer("/_tame_disabled_mcpServers").and_then(Value::as_object).is_some_and(|m| m.is_empty())
+                        && let Some(root) = d.as_object_mut()
+                    {
+                        root.remove("_tame_disabled_mcpServers");
+                    }
+                    Ok(())
+                })?;
+                if wrote.is_some() {
+                    return Ok(json!({"ok": true, "removed": true, "agent": agent, "name": name, "file": file}));
+                }
+            }
+        }
+    }
+    Err(format!("{name}: MCP server not found in a removable config for {agent}"))
+}
+
+/// Resolves a verified MCP config file or extension directory from `agent` + `source` for revealing in the file manager.
+pub fn resolve_mcp_source(home: &Path, body: &Value) -> Result<PathBuf, String> {
+    let (catalog, _) = load_catalog()?;
+    resolve_mcp_source_in(home, &catalog, body)
+}
+
+fn resolve_mcp_source_in(home: &Path, catalog: &Value, body: &Value) -> Result<PathBuf, String> {
+    let agent = body["agent"].as_str().ok_or("missing agent")?;
+    let source = body["source"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("missing source")?;
+    let spec = catalog.get(agent).ok_or_else(|| format!("{agent}: not in the agent catalog"))?;
+    let wanted = crate::agents::expand(source, home);
+    for src in spec["mcp"].as_array().into_iter().flatten() {
+        if let Some(dir_pat) = src["dir"].as_str() {
+            for dir in crate::agents::expand_glob(dir_pat, home) {
+                if dir == wanted && dir.exists() {
+                    return Ok(dir);
+                }
+            }
+        }
+        if let Some(yaml_pat) = src["yaml"].as_str() {
+            for file in crate::agents::expand_glob(yaml_pat, home) {
+                if file == wanted && file.exists() {
+                    return Ok(file);
+                }
+            }
+        }
+        let files: Vec<String> = match &src["file"] {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            _ => Vec::new(),
+        };
+        for pat in files {
+            for file in crate::agents::expand_glob(&pat, home) {
+                if file == wanted && file.exists() {
+                    return Ok(file);
+                }
+            }
+        }
+    }
+    if agent == "codex" {
+        let toml = home.join(".codex/config.toml");
+        if toml == wanted && toml.exists() {
+            return Ok(toml);
+        }
+    }
+    Err(format!("{source} is not a scanned MCP config for {agent}"))
+}
+
+/// Disconnects hooks for every catalog agent that defines `setup.file`, even if the agent binary/dir
+/// is no longer present, so orphaned hook entries are also cleaned up during uninstall.
+pub fn disconnect_all_hooks(home: &Path) -> Vec<Value> {
+    let catalog = catalog_for_cleanup();
+    let res = disconnect_all_hooks_in(home, &catalog);
+    let _ = crate::request_within(r#"{"op":"rescan"}"#.into(), 3000);
+    res
+}
+
+pub fn disconnect_all_hooks_in(home: &Path, catalog_val: &Value) -> Vec<Value> {
+    let Some(catalog) = catalog_val.as_object() else { return Vec::new(); };
+    let mut results = Vec::new();
+    for (id, spec) in catalog {
+        if !spec["setup"]["file"].is_string() || spec["setup"]["service"].is_string() {
+            continue;
+        }
+        let marker = spec["hook_marker"].as_str().unwrap_or_default();
+        match disconnect(&spec["setup"], marker, home) {
+            Ok(Some(file)) => {
+                if let Ok(mut mine) = CONNECTED.lock() {
+                    mine.retain(|a| a != id);
+                }
+                results.push(json!({"agent": id, "name": spec["name"], "ok": true, "changed": true, "file": file}));
+            }
+            Ok(None) => {
+                if let Ok(mut mine) = CONNECTED.lock() {
+                    mine.retain(|a| a != id);
+                }
+            }
+            Err(e) => results.push(json!({"agent": id, "name": spec["name"], "ok": false, "error": e})),
+        }
+    }
+    results
+}
+
+fn agent_skill_dirs(home: &Path, agent: &str, spec: &Value) -> Vec<PathBuf> {
+    let mut patterns: Vec<String> = spec["skills"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    match agent {
+        "openclaw" => patterns.extend(["~/.openclaw/skills".into(), "~/.openclaw/workspace/skills".into()]),
+        "hermes" => patterns.push("~/.hermes/skills".into()),
+        _ => {}
+    }
+    let mut dirs = Vec::new();
+    for pat in &patterns {
+        for d in crate::agents::expand_glob(pat, home) {
+            if !d.components().any(|c| c.as_os_str() == "builtin") && !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    dirs
+}
+
+fn agent_mcp_files(home: &Path, spec: &Value) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    for src in spec["mcp"].as_array().into_iter().flatten() {
+        let key = src["key"].as_str().unwrap_or("/mcpServers").to_string();
+        let files: Vec<String> = match &src["file"] {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            _ => Vec::new(),
+        };
+        for pat in files {
+            for file in crate::agents::expand_glob(&pat, home) {
+                if file.is_file() {
+                    out.push((key.clone(), file));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn disabled_dir_entries(disabled_dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(disabled_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Scans `.agenttame-disabled` folders and `/_tame_disabled_mcpServers` entries without modifying disk.
+pub fn scan_disabled_items(home: &Path) -> Vec<Value> {
+    scan_disabled_items_in(home, &catalog_for_cleanup())
+}
+
+pub fn scan_disabled_items_in(home: &Path, catalog_val: &Value) -> Vec<Value> {
+    let Some(catalog) = catalog_val.as_object() else { return Vec::new(); };
+    let mut items = Vec::new();
+    for (agent, spec) in catalog {
+        for dir in agent_skill_dirs(home, agent, spec) {
+            let disabled = dir.join(".agenttame-disabled");
+            for name in disabled_dir_entries(&disabled) {
+                items.push(json!({"kind": "skill", "agent": agent, "name": name, "path": disabled.join(&name)}));
+            }
+        }
+        for src in spec["mcp"].as_array().into_iter().flatten() {
+            if let Some(dir_pat) = src["dir"].as_str() {
+                for dir in crate::agents::expand_glob(dir_pat, home) {
+                    let disabled = dir.join(".agenttame-disabled");
+                    for name in disabled_dir_entries(&disabled) {
+                        items.push(json!({"kind": "mcp", "agent": agent, "name": name, "path": disabled.join(&name)}));
+                    }
+                }
+            }
+        }
+        for (_, file) in agent_mcp_files(home, spec) {
+            let Ok(text) = fs::read_to_string(&file) else { continue };
+            let Ok(doc) = serde_json::from_str::<Value>(&text) else { continue };
+            if let Some(map) = doc.pointer("/_tame_disabled_mcpServers").and_then(Value::as_object) {
+                for name in map.keys() {
+                    items.push(json!({"kind": "mcp", "agent": agent, "name": name, "path": file}));
+                }
+            }
+        }
+    }
+    items
+}
+
+/// Restores all skills and MCP servers disabled by AgentTame back to their active locations.
+pub fn restore_disabled_items(home: &Path) -> Vec<Value> {
+    restore_disabled_items_in(home, &catalog_for_cleanup())
+}
+
+pub fn restore_disabled_items_in(home: &Path, catalog_val: &Value) -> Vec<Value> {
+    let Some(catalog) = catalog_val.as_object() else { return Vec::new(); };
+    let mut results = Vec::new();
+    for (agent, spec) in catalog {
+        for dir in agent_skill_dirs(home, agent, spec) {
+            let disabled = dir.join(".agenttame-disabled");
+            for name in disabled_dir_entries(&disabled) {
+                let target = dir.join(&name);
+                if target.exists() {
+                    results.push(json!({"kind": "skill", "agent": agent, "name": name, "ok": false, "error": format!("{} already exists", target.display())}));
+                    continue;
+                }
+                match toggle_dir_entry(&dir, &name, true) {
+                    Ok(changed) if changed => results.push(json!({"kind": "skill", "agent": agent, "name": name, "ok": true, "restored": true, "path": target})),
+                    Ok(_) => {}
+                    Err(e) => results.push(json!({"kind": "skill", "agent": agent, "name": name, "ok": false, "error": e})),
+                }
+            }
+        }
+        for src in spec["mcp"].as_array().into_iter().flatten() {
+            if let Some(dir_pat) = src["dir"].as_str() {
+                for dir in crate::agents::expand_glob(dir_pat, home) {
+                    let disabled = dir.join(".agenttame-disabled");
+                    for name in disabled_dir_entries(&disabled) {
+                        let target = dir.join(&name);
+                        if target.exists() {
+                            results.push(json!({"kind": "mcp", "agent": agent, "name": name, "ok": false, "error": format!("{} already exists", target.display())}));
+                            continue;
+                        }
+                        match toggle_dir_entry(&dir, &name, true) {
+                            Ok(changed) if changed => results.push(json!({"kind": "mcp", "agent": agent, "name": name, "ok": true, "restored": true, "path": target})),
+                            Ok(_) => {}
+                            Err(e) => results.push(json!({"kind": "mcp", "agent": agent, "name": name, "ok": false, "error": e})),
+                        }
+                    }
+                }
+            }
+        }
+        for (key, file) in agent_mcp_files(home, spec) {
+            let mut restored_names = Vec::new();
+            let mut skipped_names = Vec::new();
+            let res = edit_json(&file, |d| {
+                let Some(disabled_map) = d.pointer("/_tame_disabled_mcpServers").and_then(Value::as_object).cloned() else {
+                    return Ok(());
+                };
+                for (name, mut srv) in disabled_map {
+                    let exists = d.pointer(&key).and_then(Value::as_object).is_some_and(|m| m.contains_key(&name));
+                    if exists {
+                        skipped_names.push(name);
+                        continue;
+                    }
+                    if let Some(obj) = srv.as_object_mut() {
+                        obj.remove("disabled");
+                    }
+                    ensure_object_at_ptr(d, &key)?.insert(name.clone(), srv);
+                    if let Some(dis) = d.pointer_mut("/_tame_disabled_mcpServers").and_then(Value::as_object_mut) {
+                        dis.remove(&name);
+                    }
+                    restored_names.push(name);
+                }
+                if d.pointer("/_tame_disabled_mcpServers").and_then(Value::as_object).is_some_and(|m| m.is_empty())
+                    && let Some(root) = d.as_object_mut()
+                {
+                    root.remove("_tame_disabled_mcpServers");
+                }
+                Ok(())
+            });
+            match res {
+                Ok(_) => {
+                    for name in restored_names {
+                        results.push(json!({"kind": "mcp", "agent": agent, "name": name, "ok": true, "restored": true, "path": file}));
+                    }
+                    for name in skipped_names {
+                        results.push(json!({"kind": "mcp", "agent": agent, "name": name, "ok": false, "error": format!("{name} already exists in {}", file.display())}));
+                    }
+                }
+                Err(e) => results.push(json!({"kind": "mcp", "agent": agent, "ok": false, "error": e, "path": file})),
+            }
+        }
+    }
+    results
+}
+
 /// Wraps (or unwraps) stdio MCP server commands in agent JSON configurations so they route through `tame mcp-shim`.
 pub fn wrap_mcp(home: &Path, only: &[String], wrap: bool) -> Result<Vec<Value>, String> {
     let (catalog_val, _) = load_catalog()?;
+    wrap_mcp_in(home, &catalog_val, only, wrap)
+}
+
+pub fn wrap_mcp_in(home: &Path, catalog_val: &Value, only: &[String], wrap: bool) -> Result<Vec<Value>, String> {
     let catalog = catalog_val.as_object().ok_or("the agent catalog is unavailable")?;
-    let tame = wg_binary()?;
-    let wg_str = tame.to_string_lossy().into_owned();
+    let wg_str = if wrap {
+        wg_binary()?.to_string_lossy().into_owned()
+    } else {
+        String::new()
+    };
     let mut results = Vec::new();
     for (id, spec) in catalog {
         if !only.is_empty() && !only.contains(id) {
@@ -1113,5 +1470,96 @@ mod tests {
         assert!(toggle_item_in(&home, &cat, &json!({"agent": "antigravity", "kind": "skill", "name": "../etc", "enabled": false})).is_err());
 
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn removes_mcp_items_and_resolves_verified_mcp_sources() {
+        let home = std::env::temp_dir().join(format!("tame-setup-mcp-rm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join(".gemini/config")).unwrap();
+        let mcp_file = home.join(".gemini/config/mcp_config.json");
+        fs::write(&mcp_file, r#"{"mcpServers":{"github":{"command":"gh"},"keep":{"command":"npx"}},"_tame_disabled_mcpServers":{"paused":{"command":"node"}}}"#).unwrap();
+
+        let cat = json!({
+            "antigravity": {
+                "mcp": [{"file": "~/.gemini/config/mcp_config.json", "key": "/mcpServers"}]
+            }
+        });
+
+        let resolved = resolve_mcp_source_in(&home, &cat, &json!({"agent": "antigravity", "source": "~/.gemini/config/mcp_config.json"})).unwrap();
+        assert_eq!(resolved, mcp_file);
+        assert!(resolve_mcp_source_in(&home, &cat, &json!({"agent": "antigravity", "source": "/etc/passwd"})).is_err());
+
+        let rm1 = remove_mcp_item_in(&home, &cat, &json!({"agent": "antigravity", "name": "github", "source": "~/.gemini/config/mcp_config.json"})).unwrap();
+        assert_eq!(rm1["removed"], true);
+        let rm2 = remove_mcp_item_in(&home, &cat, &json!({"agent": "antigravity", "name": "paused"})).unwrap();
+        assert_eq!(rm2["removed"], true);
+
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&mcp_file).unwrap()).unwrap();
+        assert!(doc["mcpServers"].get("github").is_none());
+        assert_eq!(doc["mcpServers"]["keep"]["command"], "npx");
+        assert!(doc.get("_tame_disabled_mcpServers").is_none());
+        assert!(home.join(".gemini/config/mcp_config.json.tame-backup").exists());
+        assert!(remove_mcp_item_in(&home, &cat, &json!({"agent": "antigravity", "name": "../etc"})).is_err());
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn unwraps_mcp_and_restores_disabled_items_without_requiring_tame_binary() {
+        let home = std::env::temp_dir().join(format!("tame-setup-cleanup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join(".gemini/config/skills/.agenttame-disabled/muted-skill")).unwrap();
+        fs::write(home.join(".gemini/config/skills/.agenttame-disabled/muted-skill/SKILL.md"), "desc\n").unwrap();
+        fs::create_dir_all(home.join(".gemini/config/skills/.agenttame-disabled/collide-skill")).unwrap();
+        fs::write(home.join(".gemini/config/skills/.agenttame-disabled/collide-skill/SKILL.md"), "old\n").unwrap();
+        fs::create_dir_all(home.join(".gemini/config/skills/collide-skill")).unwrap();
+        fs::write(home.join(".gemini/config/skills/collide-skill/SKILL.md"), "active\n").unwrap();
+
+        let mcp_file = home.join(".gemini/config/mcp_config.json");
+        fs::write(&mcp_file, serde_json::to_string_pretty(&json!({
+            "mcpServers": {
+                "wrapped": {
+                    "command": "/opt/bin/tame",
+                    "args": ["mcp-shim", "--server", "wrapped", "--agent", "antigravity", "--", "npx", "-y", "srv"],
+                    "_tame_unwrapped": {"command": "npx", "args": ["-y", "srv"]}
+                }
+            },
+            "_tame_disabled_mcpServers": {
+                "paused": {"command": "node", "args": ["srv.js"], "disabled": true}
+            }
+        })).unwrap()).unwrap();
+
+        let cat = json!({
+            "antigravity": {
+                "mcp": [{"file": "~/.gemini/config/mcp_config.json", "key": "/mcpServers"}],
+                "skills": ["~/.gemini/config/skills"]
+            }
+        });
+
+        let scanned = scan_disabled_items_in(&home, &cat);
+        assert_eq!(scanned.len(), 3);
+
+        let unwrapped = wrap_mcp_in(&home, &cat, &[], false).unwrap();
+        assert_eq!(unwrapped.len(), 1);
+        assert_eq!(unwrapped[0]["changed"], true);
+
+        let restored = restore_disabled_items_in(&home, &cat);
+        assert!(restored.iter().any(|r| r["kind"] == "skill" && r["name"] == "muted-skill" && r["ok"] == true));
+        assert!(restored.iter().any(|r| r["kind"] == "skill" && r["name"] == "collide-skill" && r["ok"] == false));
+        assert!(restored.iter().any(|r| r["kind"] == "mcp" && r["name"] == "paused" && r["ok"] == true));
+
+        assert!(home.join(".gemini/config/skills/muted-skill/SKILL.md").exists());
+        assert_eq!(fs::read_to_string(home.join(".gemini/config/skills/collide-skill/SKILL.md")).unwrap(), "active\n");
+
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&mcp_file).unwrap()).unwrap();
+        assert_eq!(doc["mcpServers"]["wrapped"]["command"], "npx");
+        assert_eq!(doc["mcpServers"]["wrapped"]["args"], json!(["-y", "srv"]));
+        assert!(doc["mcpServers"]["wrapped"].get("_tame_unwrapped").is_none());
+        assert_eq!(doc["mcpServers"]["paused"]["command"], "node");
+        assert!(doc["mcpServers"]["paused"].get("disabled").is_none());
+        assert!(doc.get("_tame_disabled_mcpServers").is_none());
+
+        let _ = fs::remove_dir_all(&home);
     }
 }

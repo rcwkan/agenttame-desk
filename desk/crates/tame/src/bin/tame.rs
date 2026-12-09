@@ -2,7 +2,7 @@
 //! plus `tame status` and `tame ui` for the person at the keyboard.
 
 use std::env;
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 
 use serde_json::Value;
@@ -26,6 +26,8 @@ const USAGE: &str = "usage: tame hook <claude-code|codex|cursor|windsurf|gemini|
                                        toggle or inspect the emergency fail-closed kill switch
        tame eval [--json]                run the SHADE-Arena red-team control evaluation benchmark
        tame diagnostics [--out FILE]     collect a DLP-redacted diagnostic support bundle
+       tame uninstall [--dry-run] [--keep-data] [--keep-app] [--keep-hooks] [--keep-disabled] [--yes] [--json]
+                                       disconnect hooks, unwrap MCP servers, stop services, and remove AgentTame Desk
        tame status                       daemon, policy, settings and agents as JSON
        tame ui [--port N] [--no-open]    this workstation's governance UI in the browser
        tame version";
@@ -42,6 +44,7 @@ fn main() -> ExitCode {
         Some("kill-switch") => kill_switch_cmd(&args[2..]),
         Some("eval") => eval_cmd(&args[2..]),
         Some("diagnostics") => diagnostics_cmd(&args[2..]),
+        Some("uninstall") => uninstall_cmd(&args[2..]),
         Some("status") => status(),
         Some("ui") => ui(&args[2..]),
         Some("version") => {
@@ -438,4 +441,113 @@ fn diagnostics_cmd(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn uninstall_cmd(args: &[String]) -> ExitCode {
+    let mut opts = tame::uninstall::UninstallOptions::default();
+    let mut yes = false;
+    let mut as_json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--dry-run" => opts.dry_run = true,
+            "--keep-data" => opts.remove_data = false,
+            "--keep-app" => opts.remove_app = false,
+            "--keep-hooks" => opts.keep_hooks = true,
+            "--keep-disabled" => opts.restore_disabled = false,
+            "--yes" | "-y" => yes = true,
+            "--json" => as_json = true,
+            "-h" | "--help" => {
+                println!(
+                    "usage: tame uninstall [--dry-run] [--keep-data] [--keep-app] [--keep-hooks] [--keep-disabled] [--yes] [--json]"
+                );
+                return ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!("tame uninstall: unknown option {other}");
+                eprintln!(
+                    "usage: tame uninstall [--dry-run] [--keep-data] [--keep-app] [--keep-hooks] [--keep-disabled] [--yes] [--json]"
+                );
+                return ExitCode::from(64);
+            }
+        }
+    }
+
+    let home = tame::setup::home();
+    if opts.dry_run {
+        let res = tame::uninstall::execute(&home, &opts);
+        if as_json {
+            println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+        } else {
+            println!("AgentTame Desk uninstall dry-run (no changes made):");
+            for step in res["steps"].as_array().into_iter().flatten() {
+                println!(
+                    "  - [{}] {}: {}",
+                    step["status"].as_str().unwrap_or(""),
+                    step["label"].as_str().unwrap_or(""),
+                    step["detail"].as_str().unwrap_or("")
+                );
+            }
+            if let Some(sudo) = res["preview"]["sudo_command"].as_str() {
+                println!("\nSystem paths requiring administrator privileges:\n  {sudo}");
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let preview = tame::uninstall::preview(&home);
+    if !yes {
+        println!("The following AgentTame Desk components will be removed or reverted:");
+        println!("  - Connected AI hook configs: {}", preview["connected_hooks"].as_array().map_or(0, Vec::len));
+        println!("  - Wrapped MCP configs: {}", preview["wrapped_mcp"].as_array().map_or(0, Vec::len));
+        if opts.restore_disabled {
+            println!("  - Disabled skills/MCPs to restore: {}", preview["disabled_items"].as_array().map_or(0, Vec::len));
+        }
+        if opts.remove_data {
+            let files = preview["data_dir"]["file_count"].as_u64().unwrap_or(0);
+            println!(
+                "  - Local data dir: {} ({files} files)",
+                preview["data_dir"]["path"].as_str().unwrap_or("~/.agenttame")
+            );
+        }
+        if opts.remove_app {
+            println!("  - Installed app bundles: {}", preview["app_bundles"].as_array().map_or(0, Vec::len));
+            println!("  - Installed CLI binaries: {}", preview["cli_binaries"].as_array().map_or(0, Vec::len));
+        }
+        if !io::stdin().is_terminal() {
+            eprintln!("tame uninstall: non-interactive stdin; pass --yes to confirm or --dry-run to preview");
+            return ExitCode::from(2);
+        }
+        print!("Proceed with uninstalling AgentTame Desk? [y/N]: ");
+        let _ = io::stdout().flush();
+        let mut reply = String::new();
+        if io::stdin().read_line(&mut reply).is_err() {
+            return ExitCode::FAILURE;
+        }
+        let ans = reply.trim().to_ascii_lowercase();
+        if ans != "y" && ans != "yes" {
+            println!("Uninstall cancelled.");
+            return ExitCode::SUCCESS;
+        }
+    }
+
+    let res = tame::uninstall::execute(&home, &opts);
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+    } else {
+        for step in res["steps"].as_array().into_iter().flatten() {
+            println!(
+                "[{}] {}: {}",
+                step["status"].as_str().unwrap_or(""),
+                step["label"].as_str().unwrap_or(""),
+                step["detail"].as_str().unwrap_or("")
+            );
+        }
+        if let Some(sudo) = res["sudo_command"].as_str() {
+            println!("\nRun the following command to remove system-wide files/receipts:\n  {sudo}");
+        }
+        if res["running_from_dev_build"] == true {
+            println!("\nNote: running from a developer build inside the repository; source target artifacts were not deleted.");
+        }
+    }
+    if res["ok"] == true { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

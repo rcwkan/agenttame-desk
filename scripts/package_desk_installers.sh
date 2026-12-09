@@ -97,11 +97,15 @@ README_FILE="${PROJECT_ROOT}/publish/desk/overlay/README.md"
 
 write_uninstall_wrapper() {
     local dest="$1"
-    cat > "${dest}" <<'EOF'
+    if [[ -f "${SCRIPTS_DIR}/uninstall_desk.sh" ]]; then
+        cp "${SCRIPTS_DIR}/uninstall_desk.sh" "${dest}"
+    else
+        cat > "${dest}" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/install.sh" --uninstall "$@"
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/install.sh" --uninstall --purge "$@"
 EOF
+    fi
     chmod 755 "${dest}"
 }
 

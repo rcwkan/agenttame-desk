@@ -16,6 +16,10 @@ APP_DIR=""
 SYSTEM_INSTALL=0
 UNINSTALL=0
 KEEP_HOOKS=0
+KEEP_DISABLED=0
+PURGE=0
+DRY_RUN=0
+YES=0
 
 usage() {
     cat <<'EOF'
@@ -30,8 +34,12 @@ Options:
   --prefix <dir>           Install CLI prefix (default: ~/.local, or /usr/local with --system)
   --app-dir <dir>          macOS .app destination (default: /Applications if writable, else ~/Applications)
   --system                 Install system-wide (/usr/local and /Applications)
-  --uninstall              Remove AgentTame Desk binaries, desktop entry, and app bundle
-  --keep-hooks             When uninstalling, do not run `tame setup --remove`
+  --uninstall              Remove AgentTame Desk binaries, desktop entry, services, and app bundle
+  --purge                  When uninstalling, also remove ~/.agenttame (complete uninstall)
+  --keep-hooks             When uninstalling, keep AI agent hooks, MCP wrappers, and Ollama proxy
+  --keep-disabled          When uninstalling, do not restore skills/MCPs disabled by AgentTame
+  --dry-run                When uninstalling, preview actions without deleting anything
+  -y, --yes                Skip confirmation prompts when uninstalling --purge
   -h, --help               Show this help message
 EOF
 }
@@ -66,8 +74,24 @@ while [[ $# -gt 0 ]]; do
             UNINSTALL=1
             shift
             ;;
+        --purge)
+            PURGE=1
+            shift
+            ;;
         --keep-hooks)
             KEEP_HOOKS=1
+            shift
+            ;;
+        --keep-disabled)
+            KEEP_DISABLED=1
+            shift
+            ;;
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        -y|--yes)
+            YES=1
             shift
             ;;
         -h|--help)
@@ -143,10 +167,62 @@ refresh_linux_caches() {
 }
 
 do_uninstall() {
-    if [[ "${KEEP_HOOKS}" -eq 0 && -x "${BIN_DIR}/tame" ]]; then
-        log "Disconnecting AI agent hooks (best-effort)..."
-        "${BIN_DIR}/tame" setup --remove >/dev/null 2>&1 || true
+    local tame_bin=""
+    for c in "${BIN_DIR}/tame" "${APP_DIR}/AgentTame Desk.app/Contents/MacOS/tame" "${HOME}/.local/bin/tame" "/usr/local/bin/tame"; do
+        if [[ -x "${c}" ]]; then
+            tame_bin="${c}"
+            break
+        fi
+    done
+
+    local args=(--keep-data)
+    [[ "${PURGE}" -eq 1 ]] && args=()
+    [[ "${KEEP_HOOKS}" -eq 1 ]] && args+=(--keep-hooks)
+    [[ "${KEEP_DISABLED}" -eq 1 ]] && args+=(--keep-disabled)
+
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        if [[ -n "${tame_bin}" ]]; then
+            "${tame_bin}" uninstall --dry-run "${args[@]+"${args[@]}"}"
+            return 0
+        fi
+        log "Dry-run: would stop services and remove binaries under ${BIN_DIR}${APP_DIR:+ and ${APP_DIR}/AgentTame Desk.app}"
+        return 0
     fi
+
+    if [[ "${PURGE}" -eq 1 && "${YES}" -ne 1 ]]; then
+        if [[ ! -t 0 ]]; then
+            die "Non-interactive terminal with --purge: pass --yes to confirm deleting ${HOME}/.agenttame"
+        fi
+        read -r -p "Uninstall AgentTame Desk and delete all data in ${HOME}/.agenttame? [y/N] " reply
+        case "${reply}" in
+            [yY]|[yY][eE][sS]) ;;
+            *) log "Uninstall cancelled."; return 0 ;;
+        esac
+    fi
+
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -x "AgentTame Desk" >/dev/null 2>&1 || true
+        pkill -x "agenttame-desk" >/dev/null 2>&1 || true
+    fi
+
+    if [[ -n "${tame_bin}" ]]; then
+        log "Cleaning up hooks, MCP wrappers, and services via ${tame_bin}..."
+        "${tame_bin}" uninstall --yes "${args[@]+"${args[@]}"}" || true
+    fi
+
+    if [[ "${OS_NAME}" == "macos" ]] && command -v launchctl >/dev/null 2>&1; then
+        UID_CUR="$(id -u)"
+        launchctl bootout "gui/${UID_CUR}/com.agenttame.tamed" >/dev/null 2>&1 || true
+        launchctl bootout "gui/${UID_CUR}/com.agenttame.ollama-proxy" >/dev/null 2>&1 || true
+    fi
+    rm -f "${HOME}/Library/LaunchAgents/com.agenttame.tamed.plist" \
+          "${HOME}/Library/LaunchAgents/com.agenttame.ollama-proxy.plist" \
+          "${HOME}/Library/Logs/tame-ollama-proxy.log"
+    if command -v pkill >/dev/null 2>&1; then
+        pkill -u "$(id -u)" -x "tamed" >/dev/null 2>&1 || true
+    fi
+    [[ -O "/tmp/tamed.sock" ]] && rm -f "/tmp/tamed.sock" || true
+    rm -f "${HOME}/.agenttame/tamed.sock" >/dev/null 2>&1 || true
 
     for bin in tame tamed tamehub agenttame-desk; do
         if [[ -e "${BIN_DIR}/${bin}" || -L "${BIN_DIR}/${bin}" ]]; then
@@ -168,7 +244,15 @@ do_uninstall() {
         log "Removed desktop entry and icons under ${DATA_DIR}"
     fi
 
-    log "Uninstall complete. Local settings and decision logs in ${HOME}/.agenttame were preserved."
+    if [[ "${PURGE}" -eq 1 ]]; then
+        if [[ -e "${HOME}/.agenttame" || -L "${HOME}/.agenttame" ]]; then
+            rm -rf "${HOME}/.agenttame"
+            log "Removed ${HOME}/.agenttame"
+        fi
+        log "Complete uninstall finished."
+    else
+        log "Uninstall complete. Local settings and decision logs in ${HOME}/.agenttame were preserved (re-run with --purge to remove them too)."
+    fi
 }
 
 if [[ "${UNINSTALL}" -eq 1 ]]; then
@@ -219,7 +303,7 @@ else
         if [[ -z "${TAG}" ]] && command -v gh >/dev/null 2>&1; then
             TAG="$(gh release view --repo "${REPO}" --json tagName --jq '.tagName' 2>/dev/null || true)"
         fi
-        [[ -n "${TAG}" ]] || die "Could not resolve latest release tag for ${REPO}. Pass --version v0.1.1 or --from-archive."
+        [[ -n "${TAG}" ]] || die "Could not resolve latest release tag for ${REPO}. Pass --version v0.1.2 or --from-archive."
     else
         if [[ "${VERSION}" == v* ]]; then
             TAG="${VERSION}"

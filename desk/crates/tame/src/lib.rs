@@ -28,6 +28,7 @@ pub mod history;
 pub mod honeytokens;
 pub mod http;
 pub mod link;
+pub mod models;
 #[path = "../../../../shared/rust/mcp_gateway.rs"]
 pub mod mcp_gateway;
 #[path = "../../../../shared/rust/monitor.rs"]
@@ -48,6 +49,7 @@ pub mod skills;
 #[path = "../../../../shared/rust/taxonomy.rs"]
 pub mod taxonomy;
 pub mod ui;
+pub mod uninstall;
 pub mod update;
 
 #[cfg(target_os = "linux")]
